@@ -212,6 +212,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const decipher = crypto.createDecipheriv('aes-256-gcm', this.getEncryptionKey(), Buffer.from(ivText, 'base64url')); decipher.setAuthTag(Buffer.from(tagText, 'base64url'));
     const body = Buffer.concat([decipher.update(Buffer.from(bodyText, 'base64url')), decipher.final()]); return JSON.parse(body.toString('utf8')) as T;
   }
+  private static looksEncrypted(value: unknown) { return typeof value === 'string' && /^[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]+$/.test(value); }
   encryptionStatus() { return { ...this.encryptionCheck }; }
   assertEncryptionHealthy() {
     if (this.encryptionCheck.status === 'error') throw new ServiceUnavailableException(this.encryptionCheck.message);
@@ -220,7 +221,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const encryptedValues = [
       ...(this.db.prepare('SELECT password_enc as value FROM database_connections WHERE password_enc IS NOT NULL LIMIT 1').all() as any[]),
       ...(this.db.prepare('SELECT config_enc as value FROM storage_targets WHERE config_enc IS NOT NULL LIMIT 1').all() as any[]),
-      ...(this.db.prepare('SELECT value FROM app_settings WHERE value IS NOT NULL LIMIT 1').all() as any[])
+      // app_settings mixes encrypted rows with plaintext ones (cursors, cache config); sample only the encrypted shape.
+      ...(this.db.prepare('SELECT value FROM app_settings WHERE value IS NOT NULL').all() as any[]).filter(row => DatabaseService.looksEncrypted(row.value)).slice(0, 1)
     ];
     try {
       for (const row of encryptedValues) this.decrypt(row.value);

@@ -109,7 +109,7 @@ export class BackupController {
   @ApiParam({ name: 'id', description: 'Backup run ID.' })
   @ApiOperation({ summary: 'Prepare a backup download and report progress.' })
   @ApiExampleResponse(201, 'Download preparation started.', { id: 'download_01HXYZ123', runId: 'run_01HXYZ123', filename: 'production-backup-2026-08-03.sql.gz', state: 'preparing', percent: 0, stage: 'checking', message: 'Checking backup availability', updatedAt: 1754206200000 })
-  prepareDownload(@Req() req: FastifyRequest, @Param('id') id: string) { const session = this.auth.requireSession(req, true); return this.backups.startDownloadPreparation(id, session.user_id); }
+  prepareDownload(@Req() req: FastifyRequest, @Param('id') id: string) { const session = this.auth.requireOperator(req, true); return this.backups.startDownloadPreparation(id, session.user_id); }
   @Get('downloads/:id/status')
   @ApiParam({ name: 'id', description: 'Download preparation ID.' })
   @ApiOperation({ summary: 'Read backup download preparation progress.' })
@@ -120,8 +120,15 @@ export class BackupController {
   @ApiOperation({ summary: 'Download a prepared backup archive.' })
   @ApiFileResponse('Prepared backup archive.')
   async preparedDownload(@Req() req: FastifyRequest, @Param('id') id: string, @Res() reply: FastifyReply) {
-    const session = this.auth.requireSession(req);
+    const session = this.auth.requireOperator(req, false);
     const result = this.backups.takePreparedDownload(id, session.user_id);
+    try {
+      this.system.audit(session.user_id, 'backup.download', 'backup_run', result.runId, { filename: result.filename, method: 'prepared' });
+    } catch (error) {
+      // Never deliver an unaudited archive, and never leave the prepared copy behind.
+      if (result.cleanup) { try { fs.rmSync(result.path, { force: true }); fs.rmSync(result.path.replace(/[\\/][^\\/]+$/, ''), { recursive: true, force: true }); } catch {} }
+      throw error;
+    }
     const filename = result.filename.replace(/["\r\n]/g, '_');
     reply.header('Content-Disposition', `attachment; filename="${filename}"`);
     reply.type('application/octet-stream');
@@ -134,8 +141,9 @@ export class BackupController {
   @ApiOperation({ summary: 'Download a completed backup archive.' })
   @ApiFileResponse('Completed backup archive.')
   async download(@Req() req: FastifyRequest, @Param('id') id: string, @Res() reply: FastifyReply) {
-    this.auth.requireSession(req);
+    const session = this.auth.requireOperator(req, false);
     const result = await this.backups.downloadRun(id);
+    this.system.audit(session.user_id, 'backup.download', 'backup_run', id, { filename: result.filename, method: 'direct' });
     const filename = result.filename.replace(/["\r\n]/g, '_');
     reply.header('Content-Disposition', `attachment; filename="${filename}"`);
     reply.type('application/octet-stream');

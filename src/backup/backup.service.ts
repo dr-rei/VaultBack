@@ -434,7 +434,7 @@ export class BackupService implements OnApplicationBootstrap, OnApplicationShutd
     if (job.state !== 'ready' || !job.path) throw new BadRequestException('Backup download is not ready');
     if (job.cleanupTimer) clearTimeout(job.cleanupTimer);
     this.downloadPreparations.delete(id);
-    return { filename: job.filename, path: job.path, cleanup: Boolean(job.cleanup) };
+    return { runId: job.runId, filename: job.filename, path: job.path, cleanup: Boolean(job.cleanup) };
   }
   private async prepareDownload(job: DownloadPreparation, row: any) {
     try {

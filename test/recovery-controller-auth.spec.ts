@@ -18,15 +18,15 @@ describe('backup and PITR write authorization', () => {
     expect(backups.retryRun).toHaveBeenCalledWith('run-id', { userId: 'admin-id' });
   });
 
-  it('requires CSRF protection for download preparation', () => {
-    const auth = { requireAdmin: jest.fn(), requireSession: jest.fn().mockReturnValue({ user_id: 'user-id' }) };
+  it('requires an operator role and CSRF protection for download preparation', () => {
+    const auth = { requireAdmin: jest.fn(), requireSession: jest.fn(), requireOperator: jest.fn().mockReturnValue({ user_id: 'user-id' }) };
     const backups = { startDownloadPreparation: jest.fn().mockReturnValue({ ok: true }) };
     const controller = new BackupController(backups as any, auth as any, {} as any, {} as any);
     const request = { method: 'POST' } as any;
 
     controller.prepareDownload(request, 'run-id');
 
-    expect(auth.requireSession).toHaveBeenCalledWith(request, true);
+    expect(auth.requireOperator).toHaveBeenCalledWith(request, true);
     expect(backups.startDownloadPreparation).toHaveBeenCalledWith('run-id', 'user-id');
   });
 

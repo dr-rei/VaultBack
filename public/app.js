@@ -359,6 +359,7 @@ function connectRealtime() {
 
 async function downloadRunArtifact(button, id) {
   if (!button || button.disabled) return;
+  if (state.role === 'viewer') return toast('Only operators and administrators can download backups', true);
   const original = button.innerHTML || 'Download';
   button.disabled = true;
   const showDownloadProgress = (status, label = 'Preparing') => {

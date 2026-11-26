@@ -68,7 +68,13 @@ export class AuthController {
   @ApiParam({ name: 'id', description: 'User ID.' })
   @ApiOperation({ summary: 'Update a user account subject to role permissions.' })
   @ApiExampleResponse(200, 'User account updated.', { id: 'user_01HXYZ456', username: 'operator-one', role: 'viewer', createdAt: '2026-08-03T07:00:00.000Z', lastLoginAt: null, isPrimary: false })
-  async updateUser(@Req() request: FastifyRequest, @Param('id') id: string, @Body() body: UserDto) { this.auth.requireAdmin(request); return this.auth.updateUser(id, body.username || '', body.password || '', body.role || 'operator'); }
+  async updateUser(@Req() request: FastifyRequest, @Param('id') id: string, @Body() body: UserDto) {
+    this.auth.requireAdmin(request);
+    const user = await this.auth.updateUser(id, body.username || '', body.password || '', body.role || 'operator');
+    // The service revoked the user's sessions; close any live stream opened with them.
+    if (body.password) { this.realtime.disconnectUser(id); this.realtime.publish('sessions', { reason: 'sessions_changed' }); }
+    return user;
+  }
   @Delete('users/:id')
   @ApiCookieAuth('vb_session')
   @ApiParam({ name: 'id', description: 'User ID.' })

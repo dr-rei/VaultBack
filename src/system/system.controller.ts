@@ -61,9 +61,16 @@ export class SystemController {
   @ApiExampleResponse(201, 'Encrypted full configuration export package.', { format: 'vaultback-encrypted-export', version: 2, kdf: 'scrypt', salt: 'base64url-salt', iv: 'base64url-iv', tag: 'base64url-auth-tag', ciphertext: 'base64url-ciphertext' })
   fullExport(@Req() req: FastifyRequest, @Body() body: FullExportDto, @Res() reply: FastifyReply) { const session = this.auth.requireAdmin(req); const result = this.system.fullExport(String(body.password || '')); this.system.audit(session.user_id, 'config.full_export'); reply.header('Content-Disposition', 'attachment; filename="vaultback-encrypted-export.json"'); reply.type('application/json'); return reply.send(JSON.stringify(result)); }
   @Post('import/full')
-  @ApiOperation({ summary: 'Import an encrypted full configuration package.' })
+  @ApiOperation({ summary: 'Import an encrypted full configuration package. Primary administrator only.' })
   @ApiExampleResponse(201, 'Encrypted configuration staged for activation after restart.', { ok: true, requiresRestart: true, message: 'Encrypted configuration staged. Restart VaultBack to activate the imported configuration.' })
-  fullImport(@Req() req: FastifyRequest, @Body() body: FullImportDto) { const session = this.auth.requireAdmin(req); const result = this.system.importFull(body.package, String(body.password || '')); this.system.audit(session.user_id, 'config.full_import'); return result; }
+  async fullImport(@Req() req: FastifyRequest, @Body() body: FullImportDto) {
+    const session = this.auth.requireAdmin(req, true);
+    // The import replaces users, audit history and credentials, so only the first administrator may run it.
+    if (!this.auth.isPrimaryUser(session.user_id)) throw new ForbiddenException('Only the first administrator can import a full configuration');
+    const result = await this.system.importFull(body.package, String(body.password || ''), session.user_id, session.username);
+    this.system.audit(session.user_id, 'config.full_import');
+    return result;
+  }
   @Post('restart')
   @ApiOperation({ summary: 'Request a graceful application restart through the supervisor.' })
   @ApiAcceptedExample('Graceful restart requested.', { ok: true, message: 'Restart requested. The service manager should bring VaultBack back online shortly.' })

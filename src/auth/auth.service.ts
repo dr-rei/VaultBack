@@ -90,6 +90,12 @@ export class AuthService {
     return session;
   }
 
+  requireOperator(request: FastifyRequest, write = request.method !== 'GET') {
+    const session = this.requireSession(request, write);
+    if (session.role !== 'admin' && session.role !== 'operator') throw new ForbiddenException('Operator or administrator permission required');
+    return session;
+  }
+
   private primaryUserId() {
     const user = this.store.db.prepare('SELECT id FROM users ORDER BY created_at ASC, rowid ASC LIMIT 1').get() as { id?: string } | undefined;
     return user?.id || null;
@@ -124,7 +130,11 @@ export class AuthService {
     if (password && password.length < 12) throw new BadRequestException('Use a password of at least 12 characters');
     const hash = password ? await bcrypt.hash(password, 12) : target.passwordHash;
     try {
-      this.store.db.prepare('UPDATE users SET username = ?, password_hash = ?, role = ? WHERE id = ?').run(username, hash, role, id);
+      this.store.db.transaction(() => {
+        this.store.db.prepare('UPDATE users SET username = ?, password_hash = ?, role = ? WHERE id = ?').run(username, hash, role, id);
+        // A new password must lock out anyone still holding a session from the old one.
+        if (password) this.store.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      });
     } catch (error: any) {
       if (String(error?.message || '').toLowerCase().includes('unique')) throw new BadRequestException('That username is already in use');
       throw error;

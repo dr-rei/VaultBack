@@ -29,6 +29,9 @@ VaultBack is a self-hosted NestJS/Fastify service with a vanilla JavaScript brow
 3. A backup file is deleted after a successful run: reconciliation marks the record expired and it is not presented as downloadable.
 4. A recovery test crashes after creating its temporary database: the `finally` cleanup attempts a drop and the evidence records cleanup warnings.
 5. A user requests an admin-only SSE topic: the server filters it from the connection rather than trusting the requested topic list.
+6. A viewer requests a backup download directly: the download routes require an operator or administrator, and every delivered archive is audited.
+7. A second administrator imports a crafted full-configuration package to make themselves the first administrator: the import is restricted to the first administrator, and the staged database is integrity-checked, stripped of sessions and given an audit record of the import.
+8. An attacker keeps a stolen session after the victim's password is reset: changing a password deletes all of that user's sessions and closes their live streams.
 
 ## Severity calibration
 

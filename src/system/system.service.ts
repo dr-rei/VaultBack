@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import initSqlJs from 'sql.js';
 import { configuredEnvValue, environmentName, isProductionEnvironment, rateLimitPerMinute, RuntimeEnvironment } from '../common/app-config';
 import { DatabaseService } from '../database/database.service';
 import { RealtimeService } from './realtime.service';
@@ -202,7 +203,7 @@ export class SystemService {
     return { format: 'vaultback-encrypted-export', version: 2, kdf: 'scrypt', salt: salt.toString('base64url'), iv: iv.toString('base64url'), tag: cipher.getAuthTag().toString('base64url'), ciphertext: ciphertext.toString('base64url') };
   }
 
-  importFull(input: any, password: string) {
+  async importFull(input: any, password: string, actorUserId: string, actorUsername = '') {
     this.requireExportPassword(password); const envelope = typeof input === 'string' ? JSON.parse(input) : input;
     if (!envelope || envelope.format !== 'vaultback-encrypted-export' || ![1, 2].includes(Number(envelope.version))) throw new BadRequestException('Unsupported VaultBack export package');
     try {
@@ -210,8 +211,30 @@ export class SystemService {
       if (salt.length !== 16 || iv.length !== 12 || tag.length !== 16 || !ciphertext.length || ciphertext.length > 50 * 1024 * 1024) throw new Error('Invalid encrypted package');
       const decipher = crypto.createDecipheriv('aes-256-gcm', this.exportKey(password, salt), iv); decipher.setAAD(Buffer.from('vaultback-full-export-v1')); decipher.setAuthTag(tag); const decoded = JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')) as any;
       const database = Buffer.from(String(decoded.database || ''), 'base64url'); const encryptionKey = String(decoded.encryptionKey || '').trim(); if (database.subarray(0, 16).toString('utf8') !== 'SQLite format 3\0' || database.length < 100 || !/^[a-zA-Z0-9_-]{32,256}$/.test(encryptionKey)) throw new Error('The package does not contain a valid VaultBack database and encryption key');
-      this.store.stageImportedDatabase(database, encryptionKey); return { ok: true, requiresRestart: true, message: 'Encrypted configuration staged. Restart VaultBack to activate the imported configuration.' };
+      this.store.stageImportedDatabase(await this.prepareImportedDatabase(database, actorUserId, actorUsername), encryptionKey); return { ok: true, requiresRestart: true, message: 'Encrypted configuration staged. Restart VaultBack to activate the imported configuration.' };
     } catch (error: any) { if (error instanceof BadRequestException) throw error; throw new BadRequestException(`Could not decrypt the export package. Check the export password. ${String(error?.message || '').slice(0, 160)}`); }
+  }
+
+  // Checks the imported database before it can replace the live one: it must be intact and a VaultBack schema,
+  // it must not carry live sessions from the exporting instance, and it records who imported it so the
+  // import survives in the audit trail that becomes active after the restart.
+  private async prepareImportedDatabase(database: Buffer, actorUserId: string, actorUsername = '') {
+    const SQL = await initSqlJs({ locateFile: file => require.resolve(`sql.js/dist/${file}`) });
+    let imported: InstanceType<typeof SQL.Database> | undefined;
+    try {
+      imported = new SQL.Database(new Uint8Array(database));
+      const integrity = imported.exec('PRAGMA integrity_check')[0]?.values?.[0]?.[0];
+      if (integrity !== 'ok') throw new Error('integrity check failed');
+      const tables = new Set((imported.exec("SELECT name FROM sqlite_master WHERE type = 'table'")[0]?.values || []).map(row => String(row[0])));
+      for (const required of ['users', 'sessions', 'audit_logs', 'app_settings']) if (!tables.has(required)) throw new Error(`missing table ${required}`);
+      imported.run('DELETE FROM sessions');
+      imported.run('INSERT INTO audit_logs (id,user_id,action,entity_type,entity_id,metadata_json,created_at) VALUES (?,?,?,?,?,?,?)', [crypto.randomUUID(), actorUserId, 'config.full_import', null, null, JSON.stringify({ sessionsCleared: true, importedBy: actorUsername || null, note: 'The importing user may not exist in this database.' }), this.store.now()]);
+      return Buffer.from(imported.export());
+    } catch (error: any) {
+      throw new BadRequestException(`The package does not contain a usable VaultBack database: ${String(error?.message || error).slice(0, 160)}`);
+    } finally {
+      imported?.close();
+    }
   }
 
   private requireExportPassword(password: string) { if (typeof password !== 'string' || password.length < 12) throw new BadRequestException('Use an export password of at least 12 characters'); }
