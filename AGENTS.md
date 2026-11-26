@@ -4,7 +4,7 @@
 
 VaultBack is a self-hosted database backup manager published at `https://github.com/dr-rei/VaultBack`. The application is a NestJS/Fastify backend and a vanilla JavaScript frontend served by the same Node.js process. It stores application state in SQLite under `DATA_DIR`, encrypts database and storage credentials at rest, and uses portable MariaDB-compatible client tools stored inside the application directory.
 
-The latest published release is `v0.2.0`. Do not create or publish a new release unless the user explicitly requests it.
+Releases are tagged `v*.*.*` and match the `package.json` version; check `git tag` for the latest one rather than relying on this file. Do not create or publish a new release unless the user explicitly requests it.
 
 ## Repository Structure
 
@@ -44,11 +44,15 @@ npm ci
 npm run start:dev
 npm run typecheck
 npm run build
+npm test
 node --check public/app.js
+node --check public/operations.js
+node --check public/settings.js
+node --check public/live.js
 git diff --check
 ```
 
-There is no lint or automated test script. For frontend work, use the in-app browser and inspect routes from top to bottom in both themes. Check modals, grouped selectors, search, pagination, toasts, SSE updates, focus states, mobile navigation, sticky layout, no horizontal overflow, and browser console errors. Do not clear runtime data during normal testing.
+`npm test` runs the Jest suites in `test/` (`jest --runInBand`); a single suite can be run with `node node_modules/jest/bin/jest.js --runInBand test/<name>.spec.ts`. There is no lint script. For frontend work, use the in-app browser and inspect routes from top to bottom in both themes. Check modals, grouped selectors, search, pagination, toasts, SSE updates, focus states, mobile navigation, sticky layout, no horizontal overflow, and browser console errors. Do not clear runtime data during normal testing.
 
 ## Coding Conventions
 
@@ -71,10 +75,55 @@ Use two-space indentation, semicolons, single quotes, PascalCase classes, camelC
 
 ## Release and Deployment
 
-The release workflow `.github/workflows/release.yml` runs on tags matching `v*.*.*`, verifies the tag against `package.json`, builds Linux x64 and Windows x64 archives, creates `latest.json`, and publishes a GitHub release. Update both `package.json` and `package-lock.json`, run verification, commit with a conventional message, create the matching tag, and push the branch and tag only when authorized.
+`.github/workflows/ci.yml` runs typecheck, Jest, build and the frontend `node --check` commands on pushes to `main` and on pull requests. The release workflow `.github/workflows/release.yml` runs on tags matching `v*.*.*`, runs that CI workflow first and stops if it fails, verifies the tag against `package.json`, builds Linux x64 and Windows x64 archives, creates `latest.json`, and publishes a GitHub release. Update both `package.json` and `package-lock.json`, run verification, commit with a conventional message, create the matching tag, and push the branch and tag only when authorized.
 
 For aaPanel, use `docs/AA_PANEL.md` and `scripts/install-aapanel.sh`. The aaPanel installer is install-only: it downloads and verifies the release, preserves `.env`/`data`/`tools`, installs dependencies as the `www` user, and builds the app; PM2 start/stop/restart remains controlled by aaPanel’s GUI.
 
 Recovery Assurance design and operational limits are documented in `docs/RECOVERY_ASSURANCE.md`; security assumptions and attacker stories are in `docs/THREAT_MODEL.md`.
 
 Use commit prefixes such as `feat:`, `fix:`, `refactor:`, and `docs:` followed by an imperative description. Keep changes narrowly scoped and document new environment variables, migrations, and restart requirements.
+
+<!-- gitnexus:start -->
+# GitNexus — Code Intelligence
+
+This project is indexed by GitNexus as **VaultBack** (3437 symbols, 12525 relationships, 283 execution flows).
+
+> Index stale? Run `node .gitnexus/run.cjs analyze --index-only` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? Bootstrap with `npx`, `bunx`, or `pnpm dlx` — e.g. `bunx gitnexus@latest analyze` (npm 11 npx crash; #1939).
+
+## Always Do
+
+- **MUST run impact before editing.** Use `impact({target: "symbolName", direction: "upstream"})` or `node .gitnexus/run.cjs impact "symbolName" --direction upstream --repo .`; report callers, processes, and risk. Never substitute grep for graph analysis.
+- **MUST analyze graph changes before committing.** Use `detect_changes({scope: "all"})` (MCP) or `node .gitnexus/run.cjs detect-changes --scope all --repo .` (CLI fallback). `partial: true` or `truncated: true` is not a clean check — a zero means unseen, not unaffected; re-run it. For regression review: `detect_changes({scope: "compare", base_ref: "main"})` or `node .gitnexus/run.cjs detect-changes --scope compare --base-ref "main" --repo .`.
+- MUST warn on HIGH/CRITICAL `risk` pre-edit; never use `riskSharedAxes` to waive a HIGH/CRITICAL `risk` warning. Compare File/symbol: MCP File omits axes; Graph-RAG expands File.
+- **MUST treat `risk: UNKNOWN` as unresolved, not as low.** An empty caller set is not evidence the symbol is unused — it can also mean the callers are not resolvable by the index (plain-object property access, dynamic dispatch, cross-language calls). `impact` pairs `UNKNOWN` with a `riskNote` saying so. Confirm with a text search before treating the symbol as safe to change or delete; do not proceed on the strength of a zero.
+- **MUST use `query({search_query: "concept"})` for concepts/flows, `context({name: "symbolName"})` for a named symbol, or `impact` for blast radius, on read-only callers, dependencies, imports, or execution flow.** Graph first; text search only for empty/`UNKNOWN`/literals.
+- For security review, `explain({target: "fileOrSymbol"})` lists taint findings (source→sink flows; needs `analyze --pdg`).
+
+## Never Do
+
+- NEVER edit a function, class, or method before MCP/CLI impact analysis.
+- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis, and never read `UNKNOWN` as an all-clear — it means the walk could not answer, which is the one verdict that requires confirming by other means.
+- NEVER rename symbols with find-and-replace — use `rename` which understands the call graph.
+- NEVER commit before MCP/CLI graph change analysis.
+
+## Resources
+
+| Resource | Use for |
+| --- | --- |
+| `gitnexus://repo/VaultBack/context` | Codebase overview, check index freshness |
+| `gitnexus://repo/VaultBack/clusters` | All functional areas |
+| `gitnexus://repo/VaultBack/processes` | All execution flows |
+| `gitnexus://repo/VaultBack/process/{name}` | Step-by-step execution trace |
+
+## CLI
+
+| Task | Read this skill file |
+| --- | --- |
+| Understand architecture / "How does X work?" | `.claude/skills/gitnexus-exploring/SKILL.md` |
+| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus-impact-analysis/SKILL.md` |
+| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus-debugging/SKILL.md` |
+| Rename / extract / split / refactor | `.claude/skills/gitnexus-refactoring/SKILL.md` |
+| Tools, resources, schema reference | `.claude/skills/gitnexus-guide/SKILL.md` |
+| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus-cli/SKILL.md` |
+
+<!-- gitnexus:end -->
