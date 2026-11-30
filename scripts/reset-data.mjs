@@ -33,6 +33,8 @@ const targets = [
   'vaultback.pending.sqlite',
   '.encryption-key',
   '.encryption-key.pending',
+  '.encryption-keyring.json',
+  '.encryption-keyring.json.pending',
   'backups',
   'tmp'
 ].map(name => path.join(dataDir, name));

@@ -19,21 +19,39 @@ type Connection = {
 };
 export type RealtimeSnapshotContext = { userId: string; role: Role; ip: string; sessionToken: string; query: Record<string, string> };
 type SnapshotProvider = (context: RealtimeSnapshotContext) => unknown;
+/**
+ * How far one snapshot computation is shared within a tick: 'shared' once for every connection,
+ * 'role' once per role, 'connection' (default) once per connection, for session- or query-specific payloads.
+ * Topic filters still adapt every payload to each connection's current role.
+ */
+export type SnapshotScope = 'shared' | 'role' | 'connection';
+type SnapshotResult = { payload: unknown; fingerprint: string } | null;
+type TopicFilter = (payload: any, role: Role) => unknown;
+
+// Live process output is raw client text (hostnames, paths, error messages); only administrators see it.
+export function redactProcessLogs<T>(payload: T, role: Role): T {
+  if (role === 'admin' || !payload || typeof payload !== 'object' || !Array.isArray((payload as any).items)) return payload;
+  return { ...(payload as any), items: (payload as any).items.map((item: any) => ({ ...item, logs: [], logsHidden: true })) };
+}
 
 @Injectable()
 export class RealtimeService implements OnApplicationShutdown {
   private readonly logger = new Logger(RealtimeService.name);
   private readonly connections = new Map<string, Connection>();
   private readonly pending = new Map<RealtimeTopic, { payload: unknown; timer: ReturnType<typeof setTimeout> }>();
-  private readonly snapshots = new Map<RealtimeTopic, SnapshotProvider>();
+  private readonly snapshots = new Map<RealtimeTopic, { provider: SnapshotProvider; scope: SnapshotScope }>();
   private readonly snapshotTimer: ReturnType<typeof setInterval>;
   private sessionValidator?: (token: string) => {user_id: string; role: string} | undefined;
   setSessionValidator(validator: (token: string) => {user_id: string; role: string} | undefined) { this.sessionValidator = validator; }
+  private readonly filters = new Map<RealtimeTopic, TopicFilter>();
   private sequence = 0;
+  // Limits are per session and per user, never per IP address: users behind one proxy or NAT
+  // must not be able to close each other's streams. Eviction only closes the same user's oldest streams.
+  private readonly maxConnectionsPerSession = 3;
   private readonly maxConnectionsPerUser = 5;
-  private readonly maxConnectionsPerIp = 20;
 
   constructor() {
+    this.registerTopicFilter('processes', redactProcessLogs);
     this.snapshotTimer = setInterval(() => this.pushSnapshots(), 2000);
     this.snapshotTimer.unref?.();
   }
@@ -48,10 +66,10 @@ export class RealtimeService implements OnApplicationShutdown {
     const topics = new Set<RealtimeTopic>(requestedTopics.filter((topic): topic is RealtimeTopic => allowed.has(topic as RealtimeTopic)));
     if (!topics.size) for (const topic of allowed) topics.add(topic);
 
-    const existing = [...this.connections.values()].filter(connection => connection.userId === userId).sort((a, b) => a.connectedAt - b.connectedAt);
-    for (const connection of existing.slice(0, Math.max(0, existing.length - this.maxConnectionsPerUser + 1))) this.close(connection.id);
-    const byIp = [...this.connections.values()].filter(connection => connection.ip === ip).sort((a, b) => a.connectedAt - b.connectedAt);
-    for (const connection of byIp.slice(0, Math.max(0, byIp.length - this.maxConnectionsPerIp + 1))) this.close(connection.id);
+    const bySession = [...this.connections.values()].filter(connection => connection.sessionToken === sessionToken && connection.userId === userId).sort((a, b) => a.connectedAt - b.connectedAt);
+    for (const connection of bySession.slice(0, Math.max(0, bySession.length - this.maxConnectionsPerSession + 1))) this.close(connection.id);
+    const byUser = [...this.connections.values()].filter(connection => connection.userId === userId).sort((a, b) => a.connectedAt - b.connectedAt);
+    for (const connection of byUser.slice(0, Math.max(0, byUser.length - this.maxConnectionsPerUser + 1))) this.close(connection.id);
 
     const id = `${Date.now().toString(36)}-${(++this.sequence).toString(36)}`;
     const connection: Connection = {
@@ -135,25 +153,42 @@ export class RealtimeService implements OnApplicationShutdown {
     this.disconnectAll();
   }
 
-  registerSnapshotProvider(topic: RealtimeTopic, provider: SnapshotProvider) { this.snapshots.set(topic, provider); }
+  registerSnapshotProvider(topic: RealtimeTopic, provider: SnapshotProvider, scope: SnapshotScope = 'connection') { this.snapshots.set(topic, { provider, scope }); }
+  // A filter adapts a topic's payload to the role of each connection, for published events and snapshots alike.
+  registerTopicFilter(topic: RealtimeTopic, filter: TopicFilter) { this.filters.set(topic, filter); }
 
   private pushSnapshots() {
+    // One tick cache: shared and role-scoped snapshots are computed and fingerprinted once per tick.
+    const tick = new Map<string, SnapshotResult>();
     for (const connection of this.connections.values()) {
-      this.pushConnectionSnapshots(connection);
+      this.pushConnectionSnapshots(connection, tick);
     }
   }
 
-  private pushConnectionSnapshots(connection: Connection) {
+  private snapshot(topic: RealtimeTopic, connection: Connection, tick: Map<string, SnapshotResult>): SnapshotResult {
+    const registered = this.snapshots.get(topic);
+    if (!registered) return null;
+    const cacheKey = registered.scope === 'shared' ? topic : registered.scope === 'role' ? `${topic}:${connection.role}` : null;
+    if (cacheKey && tick.has(cacheKey)) return tick.get(cacheKey)!;
+    let result: SnapshotResult = null;
+    try {
+      const payload = registered.provider({ userId: connection.userId, role: connection.role, ip: connection.ip, sessionToken: connection.sessionToken, query: connection.query });
+      const serialized = payload === null || payload === undefined ? undefined : JSON.stringify(payload);
+      if (serialized !== undefined) result = { payload, fingerprint: createHash('sha256').update(serialized).digest('hex') };
+    } catch (error: any) {
+      this.logger.debug(`Realtime snapshot failed for ${topic}: ${String(error?.message || error).slice(0, 160)}`);
+    }
+    if (cacheKey) tick.set(cacheKey, result);
+    return result;
+  }
+
+  private pushConnectionSnapshots(connection: Connection, tick = new Map<string, SnapshotResult>()) {
     if (!this.validate(connection)) return;
     for (const topic of connection.topics) {
-      const provider = this.snapshots.get(topic);
-      if (!provider) continue;
+      const result = this.snapshot(topic, connection, tick);
+      if (!result) continue;
+      const { payload, fingerprint } = result;
       try {
-        const payload = provider({ userId: connection.userId, role: connection.role, ip: connection.ip, sessionToken: connection.sessionToken, query: connection.query });
-        if (payload === null || payload === undefined) continue;
-        const serialized = JSON.stringify(payload);
-        if (serialized === undefined) continue;
-        const fingerprint = createHash('sha256').update(serialized).digest('hex');
         // Process snapshots are also liveness evidence, including while idle.
         // Other snapshots need delivery only when their per-connection content changes.
         if (topic !== 'processes' && connection.snapshotFingerprints.get(topic) === fingerprint) continue;
@@ -168,7 +203,9 @@ export class RealtimeService implements OnApplicationShutdown {
   private writeEvent(connection: Connection, event: string, payload: unknown) {
     if (!this.validate(connection)) return false;
     if (event !== 'connected' && !connection.topics.has(event as RealtimeTopic)) return true;
-    return this.writeRaw(connection, `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    const filter = this.filters.get(event as RealtimeTopic);
+    const visible = filter ? filter(payload, connection.role) : payload;
+    return this.writeRaw(connection, `event: ${event}\ndata: ${JSON.stringify(visible)}\n\n`);
   }
 
   private validate(connection: Connection) {

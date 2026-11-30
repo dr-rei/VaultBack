@@ -19,23 +19,19 @@ document.addEventListener('click', event => {
   event.preventDefault();
   event.stopImmediatePropagation();
   if (target.id === 'new-user') openUserModal();
-  else if (target.id === 'cancel-user') closeUserModal();
+  else if (target.id === 'cancel-user') void requestDialogClose($('#user-form'), 'cancel');
   else void saveUser();
 }, true);
 const fmtDate = (v) => v ? new Date(v).toLocaleString([], { dateStyle:'medium', timeStyle:'short' }) : '—';
 const fmtBytes = (n) => !n ? '—' : n < 1024*1024 ? `${Math.round(n/1024)} KB` : `${(n/1024/1024).toFixed(1)} MB`;
 function updateThemeButton() {
   const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-  const next = theme === 'dark' ? 'light' : 'dark';
   const toggle = $('#theme-toggle');
   if (!toggle) return;
+  // Fixed name ("Dark mode"); aria-pressed carries the state, so name and state never disagree.
   toggle.setAttribute('aria-pressed', String(theme === 'dark'));
-  toggle.setAttribute('aria-label', `Switch to ${next} mode`);
-  toggle.title = `Switch to ${next} mode`;
-  const icon = $('#theme-icon');
-  const label = $('#theme-label');
-  if (icon) icon.textContent = theme === 'dark' ? '☀' : '☾';
-  if (label) label.textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
+  toggle.setAttribute('aria-label', 'Dark mode');
+  toggle.title = 'Dark mode';
 }
 function setTheme(theme) {
   const next = theme === 'dark' ? 'dark' : 'light';
@@ -43,7 +39,36 @@ function setTheme(theme) {
   document.cookie = `vb_theme=${next}; Max-Age=31536000; Path=/; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
   updateThemeButton();
 }
-function toast(message, error=false){const el=$('#toast');el.textContent=message;el.style.zIndex='100';el.className=`toast show${error?' error':''}`;setTimeout(()=>el.className='toast',3500)}
+// One toast at a time. Success messages go to a role=status region and hide after a few seconds;
+// errors go to a role=alert region and stay until dismissed or replaced. A new toast clears the
+// previous timer, so an earlier success cannot hide a later error.
+let toastTimer = null;
+const TOAST_SUCCESS_MS = 5000;
+function dismissToast() {
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  const el = $('#toast');
+  if (!el) return;
+  el.className = 'toast';
+  const status = $('#toast-status');
+  const alert = $('#toast-alert');
+  if (status) status.textContent = '';
+  if (alert) alert.textContent = '';
+}
+function toast(message, error = false) {
+  const el = $('#toast');
+  if (!el) return;
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  const text = String(message ?? '');
+  const status = $('#toast-status');
+  const alert = $('#toast-alert');
+  if (status) status.textContent = error ? '' : text;
+  if (alert) alert.textContent = error ? text : '';
+  el.className = `toast show${error ? ' error' : ''}`;
+  if (!error) toastTimer = setTimeout(dismissToast, TOAST_SUCCESS_MS);
+}
+if ($('#toast-close')) $('#toast-close').onclick = dismissToast;
 function setButtonBusy(button, busy, label='Working…') {
   if (!button) return;
   if (busy) {
@@ -71,12 +96,35 @@ async function withButtonBusy(button, task, label='Working…') {
   setButtonBusy(button, true, label);
   try { return await task(); } finally { setButtonBusy(button, false); }
 }
-function appDialog({title='Please confirm',message='',confirmText='Continue',cancelText='Cancel',danger=false,showCancel=true}={}){return new Promise(resolve=>{const root=$('#modal-root');if(!root)return resolve(false);const previous=document.activeElement;const id=`app-dialog-${Date.now()}`;root.insertAdjacentHTML('beforeend',`<section id="${id}" class="confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="${id}-title"><div class="confirm-dialog-card"><div class="confirm-dialog-mark ${danger?'danger':''}">${danger?'!':'?'}</div><div class="confirm-dialog-copy"><h3 id="${id}-title">${esc(title)}</h3><p>${esc(message)}</p></div><div class="confirm-dialog-actions">${showCancel?`<button type="button" class="secondary" data-dialog-cancel>${esc(cancelText)}</button>`:''}<button type="button" class="${danger?'danger-button':'primary'}" data-dialog-confirm>${esc(confirmText)}</button></div></div></section>`);const modal=document.getElementById(id);let settled=false;const finish=value=>{if(settled)return;settled=true;modal?.remove();if(!document.querySelector('.form-panel:not(.hidden), .user-form:not(.hidden), .confirm-dialog'))document.body.classList.remove('modal-open');if(previous instanceof HTMLElement)previous.focus();resolve(value)};modal.querySelector('[data-dialog-confirm]').onclick=()=>finish(true);modal.querySelector('[data-dialog-cancel]')?.addEventListener('click',()=>finish(false));modal.addEventListener('click',event=>{if(event.target===modal)finish(false)});modal.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();finish(false)}});document.body.classList.add('modal-open');requestAnimationFrame(()=>modal.querySelector('[data-dialog-confirm]')?.focus())})}
+let appDialogSequence=0;
+function appDialog({title='Please confirm',message='',confirmText='Continue',cancelText='Cancel',danger=false,showCancel=true,requireText=''}={}){return new Promise(resolve=>{const root=$('#modal-root');if(!root)return resolve(false);const id=`app-dialog-${++appDialogSequence}`;root.insertAdjacentHTML('beforeend',`<section id="${id}" class="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="${id}-title" aria-describedby="${id}-message"><div class="confirm-dialog-card"><div class="confirm-dialog-mark ${danger?'danger':''}">${danger?'!':'?'}</div><div class="confirm-dialog-copy"><h3 id="${id}-title">${esc(title)}</h3><p id="${id}-message">${esc(message)}</p>${requireText?`<div class="field confirm-dialog-typed"><label for="${id}-typed">Type <b>${esc(requireText)}</b> to confirm</label><input id="${id}-typed" class="confirm-dialog-input" type="text" autocomplete="off" spellcheck="false"></div>`:''}</div><div class="confirm-dialog-actions">${showCancel?`<button type="button" class="secondary" data-dialog-cancel>${esc(cancelText)}</button>`:''}<button type="button" class="${danger?'danger-button':'primary'}" data-dialog-confirm>${esc(confirmText)}</button></div></div></section>`);const modal=document.getElementById(id);let settled=false;const finish=value=>{if(settled)return;settled=true;modal?.remove();releaseDialog(modal);resolve(value)};const confirmButton=modal.querySelector('[data-dialog-confirm]');const typed=requireText?modal.querySelector('.confirm-dialog-input'):null;const typedMatches=()=>Boolean(typed)&&typed.value.trim()===String(requireText).trim();if(typed){confirmButton.disabled=true;typed.addEventListener('input',()=>{confirmButton.disabled=!typedMatches()});typed.addEventListener('keydown',event=>{if(event.key==='Enter'&&typedMatches()){event.preventDefault();finish(typed.value.trim())}})}confirmButton.onclick=()=>finish(typed?(typedMatches()?typed.value.trim():false):true);modal.querySelector('[data-dialog-cancel]')?.addEventListener('click',()=>finish(false));openDialog(modal,{role:'alertdialog',initialFocus:typed||confirmButton,onDismiss:()=>finish(false)})})}
 function confirmAction(message,title='Confirm deletion'){return appDialog({title,message,confirmText:'Delete',danger:true})}
 function dependencyNotice(){if(!state.dependencies||state.dependencies.ok)return '';const missing=state.dependencies.engines.map(item=>`${item.engine}: ${item.client.available?'client ready':'client missing'}, ${item.dump.available?'dump ready':'dump missing'}`).join(' · ');return `<div class="callout dependency-warning"><b>Bundled backup tools required</b><br>${esc(missing)}<br>Connection tests and database discovery are ready; use Settings → Database tools to install or repair the dump tools for backups and restores.</div>`}
 function renderDependencyBanner(){const el=$('#dependency-banner');if(!el)return;el.innerHTML=dependencyNotice();if(state.dependencies&&!state.dependencies.ok&&state.role==='admin'){const action=document.createElement('button');action.type='button';action.className='secondary dependency-setup-button';action.textContent='Set up database tools';action.onclick=()=>void openDependencySetup();el.firstElementChild?.appendChild(action)}el.classList.toggle('hidden',!state.dependencies||state.dependencies.ok)}
 function renderEncryptionBanner(){const el=$('#encryption-banner');if(!el)return;const issue=state.encryption?.status==='error';el.innerHTML=issue?`<div class="callout encryption-warning"><b>Encryption key problem</b><br>${esc(state.encryption.message)}<br><small>Restore the original key, then restart VaultBack. Do not delete the SQLite database.</small></div>`:'';el.classList.toggle('hidden',!issue)}
-async function loadHealthDetails(){try{const health=await api('/api/health/details');state.dependencies=health.dependencies||null;state.encryption=health.encryption||null;state.capacity=health.capacity||[]}catch{state.dependencies=null;state.encryption=null;state.capacity=[]}renderDependencyBanner();renderEncryptionBanner()}
+async function loadHealthDetails(){try{const health=await api('/api/health/details');state.dependencies=health.dependencies||null;state.encryption=health.encryption||null;state.capacity=health.capacity||[]}catch{state.dependencies=null;state.encryption=null;state.capacity=[]}renderDependencyBanner();renderEncryptionBanner();renderSecurityPill()}
+// The sidebar pill reports only what the server's encryption-key check proved. No result, or a
+// check that has not run yet, is "not checked", never "protected".
+function securityPillState(encryption) {
+  if (!encryption || typeof encryption !== 'object') return { state: 'unchecked', title: 'Key not checked', detail: 'Encryption check unavailable', label: 'Encryption key not checked: the server check is unavailable' };
+  if (encryption.status === 'error') return { state: 'error', title: 'Key problem', detail: 'Secrets cannot be decrypted', label: 'Encryption key problem: stored secrets cannot be decrypted with the configured key' };
+  if (encryption.status !== 'ok' || !encryption.checkedAt) return { state: 'unchecked', title: 'Key not checked', detail: 'Check has not run yet', label: 'Encryption key not checked yet' };
+  const records = Number(encryption.checkedRecords || 0);
+  const detail = records ? `Key verified on ${records} secret${records === 1 ? '' : 's'}` : 'Key ready; no secrets stored yet';
+  return { state: 'protected', title: 'Protected workspace', detail, label: `Workspace protected: ${detail.charAt(0).toLowerCase()}${detail.slice(1)}, checked ${fmtDate(encryption.checkedAt)}` };
+}
+function renderSecurityPill() {
+  const pill = $('#security-pill');
+  if (!pill) return;
+  const view = securityPillState(state.encryption);
+  pill.dataset.state = view.state;
+  pill.setAttribute('aria-label', view.label);
+  pill.dataset.tooltip = view.label;
+  const title = $('#security-pill-title');
+  const detail = $('#security-pill-detail');
+  if (title) title.textContent = view.title;
+  if (detail) detail.textContent = view.detail;
+}
 function ensureUpdatePanel() {
   if ($('#update-panel') || !$('#dependency-tools-panel')) return;
   $('#dependency-tools-panel').insertAdjacentHTML('beforebegin', '<div class="panel update-panel" id="update-panel"><div class="panel-head"><div><span class="kicker">SOFTWARE LIFECYCLE</span><h3>Software updates</h3></div><span id="update-state-badge" class="tag">Not checked</span></div><p class="hint">VaultBack checks a checksum-verified release manifest and downloads release packages over HTTPS. Your database credentials, encryption key, tools, and backup files are never replaced by an application update.</p><div id="update-status" class="update-status" aria-live="polite"><div class="empty">Checking release information...</div></div><div class="form-actions"><button type="button" class="secondary" id="check-for-updates">Check for updates</button><button type="button" class="secondary hidden" id="view-release-notes">View release notes</button><button type="button" class="primary hidden" id="install-update">Install update</button></div><p class="hint">Updates are administrator-controlled and require a working PM2, aaPanel, Docker, or systemd supervisor to start the new process after the graceful restart.</p></div>');
@@ -97,7 +145,8 @@ function renderUpdatePanel() {
   if (status) {
     const history = Array.isArray(info.releases) ? info.releases : [];
     const historyMarkup = `<div class="update-history"><div class="update-history-head"><div><b>Release changelog</b><span>Changes available after ${esc(info.currentVersion || 'your version')}</span></div><span class="tag">${history.length} newer version${history.length === 1 ? '' : 's'}</span></div>${history.length ? `<div class="update-history-list">${history.map(release => `<article class="update-history-item"><div><b>VaultBack v${esc(release.version)}</b>${release.version === info.latestVersion ? '<span class="tag">Latest</span>' : ''}<small>${esc(release.publishedAt ? fmtDate(release.publishedAt) : 'Release notes')}</small></div><a class="small-button" href="${esc(release.releaseNotesUrl)}" target="_blank" rel="noopener noreferrer">View changelog</a></article>`).join('')}</div>` : '<div class="empty">No releases newer than the installed version were found.</div>'}</div>`;
-    status.innerHTML = info.error ? `<div class="callout dependency-warning">${esc(info.error)}</div>` : `<div class="update-summary"><div><span>Current version</span><b>${esc(info.currentVersion || '—')}</b></div><div><span>Latest version</span><b>${esc(info.latestVersion || 'Not checked')}</b></div><div><span>Channel</span><b>${esc(info.channel || 'stable')}</b></div><div><span>Last checked</span><b>${esc(info.checkedAt ? fmtDate(info.checkedAt) : 'Not checked')}</b></div></div>${info.updateAvailable ? `<p class="update-available-note">A newer release is ready. Review the release notes before installing.</p>` : info.status === 'installed' ? '<p class="update-success-note">The application reports that the release was installed successfully.</p>' : ''}${info.checkedAt ? historyMarkup : ''}`;
+    const keyNote = info.signingKeyConfigured === false && !info.error ? '<div class="callout dependency-warning">In-app updates are disabled: no update signing public key is configured. Set UPDATE_PUBLIC_KEY (see the README), or update with the release install scripts.</div>' : '';
+    status.innerHTML = keyNote + (info.error ? `<div class="callout dependency-warning">${esc(info.error)}</div>` : `<div class="update-summary"><div><span>Current version</span><b>${esc(info.currentVersion || '—')}</b></div><div><span>Latest version</span><b>${esc(info.latestVersion || 'Not checked')}</b></div><div><span>Channel</span><b>${esc(info.channel || 'stable')}</b></div><div><span>Last checked</span><b>${esc(info.checkedAt ? fmtDate(info.checkedAt) : 'Not checked')}</b></div></div>${info.updateAvailable ? `<p class="update-available-note">A newer release is ready. Review the release notes before installing.</p>` : info.status === 'installed' ? '<p class="update-success-note">The application reports that the release was installed successfully.</p>' : ''}${info.checkedAt ? historyMarkup : ''}`);
   }
   if (notes) {
     notes.classList.toggle('hidden', !info.releaseNotesUrl);
@@ -133,21 +182,37 @@ function setBusyButtonLabel(button, label) {
   if (!button || button.dataset.busy !== 'true') return;
   button.innerHTML = `<span class="button-spinner" aria-hidden="true"></span><span>${esc(label)}</span>`;
 }
-async function waitForUpdatedServer(targetVersion, timeoutMs = 180000) {
+// Polls the public liveness endpoint until accept(health, sawOutage) returns true. sawOutage turns
+// true once a probe failed, which is how a restart without a version change is recognised.
+async function pollServerHealth(accept, timeoutMs, intervalMs = 1000) {
   const deadline = Date.now() + timeoutMs;
   let lastVersion = '';
+  let sawOutage = false;
   while (Date.now() < deadline) {
     try {
       const response = await fetch(`/api/health?update=${encodeURIComponent(String(Date.now()))}`, { cache: 'no-store', credentials: 'same-origin', headers: { accept: 'application/json' } });
       if (response.ok) {
         const health = await response.json();
         lastVersion = String(health?.version || '');
-        if (lastVersion === String(targetVersion)) return health;
-      }
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 1000));
+        if (accept(health, sawOutage)) return { health, lastVersion, sawOutage };
+      } else sawOutage = true;
+    } catch { sawOutage = true; }
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
   }
-  throw new Error(lastVersion ? `VaultBack is reachable but still reports version ${lastVersion}.` : 'VaultBack did not become reachable after the update.');
+  return { health: null, lastVersion, sawOutage };
+}
+async function waitForUpdatedServer(targetVersion, timeoutMs = 180000) {
+  const result = await pollServerHealth(health => String(health?.version || '') === String(targetVersion), timeoutMs);
+  if (result.health) return result.health;
+  throw new Error(result.lastVersion ? `VaultBack is reachable but still reports version ${result.lastVersion}.` : 'VaultBack did not become reachable after the update.');
+}
+// A restart is confirmed only after the server was seen going away and answering again.
+async function waitForRestartedServer(timeoutMs = 120000) {
+  const result = await pollServerHealth((health, sawOutage) => sawOutage, timeoutMs, 750);
+  if (result.health) return result.health;
+  throw new Error(result.sawOutage
+    ? `VaultBack has not come back after ${Math.round(timeoutMs / 1000)} seconds. Check the process manager (PM2, aaPanel, Docker or systemd), then reload this page.`
+    : `VaultBack did not stop within ${Math.round(timeoutMs / 1000)} seconds, so the restart was not confirmed. Check the server log.`);
 }
 async function startUpdate() {
   const button = $('#install-update');
@@ -177,7 +242,7 @@ async function startUpdate() {
     toast(e.message || 'Update failed', true);
   }
 }
-function closeDependencySetup(){const modal=$('#dependency-setup-modal');modal?.remove();if(!document.querySelector('.form-panel:not(.hidden), .user-form:not(.hidden), .confirm-dialog, .dependency-setup-modal'))document.body.classList.remove('modal-open')}
+function closeDependencySetup(){const modal=$('#dependency-setup-modal');modal?.remove();releaseDialog(modal)}
 function dependencyInstallMarkup(job){const percent=Number.isFinite(Number(job?.percent))?Math.max(0,Math.min(100,Number(job.percent))):0;const complete=job?.state==='completed';const failed=job?.state==='failed';return `<div class="dependency-install-status ${complete?'is-complete':''} ${failed?'is-failed':''}"><div class="dependency-install-status-head"><b>${esc(job?.message||'Preparing tool setup…')}</b><span>${complete?'Ready':failed?'Failed':`${percent}%`}</span></div><div class="dependency-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></div>${job?.totalBytes?`<small>${esc(fmtBytes(job.bytesDownloaded))} of ${esc(fmtBytes(job.totalBytes))}</small>`:''}${failed?`<div class="callout dependency-warning">${esc(job.error||job.message||'Tool setup failed')}</div>`:''}</div>`}
 function toolStatusLabel(status){return status==='working'?'Working fine':status==='missing'?'Missing':'Corrupt or not responding'}
 function toolStatusDescription(item){const client=item.client?.status||'missing';const dump=item.dump?.status||'missing';return `Client: ${item.client?.command||'not found'} · ${toolStatusLabel(client)}; dump: ${item.dump?.command||'not found'} · ${toolStatusLabel(dump)}`}
@@ -206,7 +271,7 @@ async function repairDependencyTools(){
   try{await withButtonBusy(button, async()=>{let job=await api('/api/dependencies/repair',{method:'POST',body:JSON.stringify({})});if(root)root.innerHTML=dependencyInstallMarkup(job);while(!['completed','failed'].includes(job.state)){await new Promise(resolve=>setTimeout(resolve,900));job=await api(`/api/dependencies/install/${encodeURIComponent(job.id)}`);if(root)root.innerHTML=dependencyInstallMarkup(job)}if(job.state==='completed'){state.toolDiagnostics=null;state.toolDiagnosticsLoadedAt=0;await loadHealthDetails();await loadDependencyDiagnostics(true);toast('Database tools repaired and ready')}else{await loadDependencyDiagnostics(true);toast(job.error||'Tool repair failed',true)}},'Repairing tools…')}catch(e){if(root)root.innerHTML=`<div class="callout dependency-warning">${esc(e.message||'Tool repair failed')}</div>`;toast(e.message||'Tool repair failed',true)}
 }
 function bindDependencyToolsControls(){if(document.body.dataset.dependencyToolsBound)return;document.body.dataset.dependencyToolsBound='1';$('#refresh-dependency-tools')?.addEventListener('click',()=>void withButtonBusy($('#refresh-dependency-tools'),()=>loadDependencyDiagnostics(true),'Refreshing…'));$('#repair-dependency-tools')?.addEventListener('click',()=>void repairDependencyTools())}
-async function openDependencySetup(){if(state.role!=='admin')return toast('Only an administrator can install database tools',true);if($('#dependency-setup-modal'))return;let installer;try{installer=await api('/api/dependencies')}catch(e){return toast(e.message,true)}const pkg=installer.installer?.packages?.[0];const root=$('#modal-root');if(!root)return;if(!installer.installer?.supported||!pkg){root.insertAdjacentHTML('beforeend',`<section id="dependency-setup-modal" class="dependency-setup-modal" role="dialog" aria-modal="true" aria-labelledby="dependency-setup-title"><div class="dependency-setup-card"><button type="button" class="modal-close" aria-label="Close tool setup" onclick="closeDependencySetup()">×</button><span class="kicker">FIRST-TIME SETUP</span><h2 id="dependency-setup-title">Database tools</h2><p>Automatic downloads are not available for this server platform. Use the manual portable-tool instructions in the setup guide.</p><div class="callout dependency-warning">Supported automatic packages currently cover Windows x64 and Linux x64. Existing system tools and configured binary paths remain supported.</div><div class="form-actions"><button type="button" class="secondary" onclick="closeDependencySetup()">Close</button></div></div></section>`);document.body.classList.add('modal-open');return}root.insertAdjacentHTML('beforeend',`<section id="dependency-setup-modal" class="dependency-setup-modal" role="dialog" aria-modal="true" aria-labelledby="dependency-setup-title"><div class="dependency-setup-card"><button type="button" class="modal-close" aria-label="Close tool setup" onclick="closeDependencySetup()">×</button><span class="kicker">FIRST-TIME SETUP</span><h2 id="dependency-setup-title">Prepare database tools</h2><p>VaultBack can download the official MariaDB community client pack and use its compatible client and dump tools for both MySQL and MariaDB connections.</p><div class="dependency-package-card"><div><b>MariaDB ${esc(pkg.version)} portable client pack</b><small>Official source: ${esc(pkg.source||'MariaDB archive')}</small></div><span class="tag">Verified download</span></div><div class="callout">Only the command-line client tools are installed. No database server is installed, and your credentials are not sent to MariaDB.</div><div id="dependency-install-status" aria-live="polite"><div class="dependency-install-status"><div class="dependency-install-status-head"><b>Ready to download</b><span>Not started</span></div></div></div><div class="form-actions"><button type="button" class="secondary" onclick="closeDependencySetup()">Close</button><button type="button" class="primary" id="start-dependency-install">Download and install</button></div></div></section>`);document.body.classList.add('modal-open');const start=$('#start-dependency-install');const status=$('#dependency-install-status');start.onclick=async()=>{start.disabled=true;try{let job=await api('/api/dependencies/install',{method:'POST',body:JSON.stringify({})});status.innerHTML=dependencyInstallMarkup(job);while(!['completed','failed'].includes(job.state)){await new Promise(resolve=>setTimeout(resolve,900));job=await api(`/api/dependencies/install/${encodeURIComponent(job.id)}`);status.innerHTML=dependencyInstallMarkup(job)}if(job.state==='completed'){await loadHealthDetails();toast('Database tools are ready')}else start.disabled=false}catch(e){status.innerHTML=`<div class="callout dependency-warning">${esc(e.message)}</div>`;start.disabled=false}}}
+async function openDependencySetup(){if(state.role!=='admin')return toast('Only an administrator can install database tools',true);if($('#dependency-setup-modal'))return;let installer;try{installer=await api('/api/dependencies')}catch(e){return toast(e.message,true)}const pkg=installer.installer?.packages?.[0];const root=$('#modal-root');if(!root)return;if(!installer.installer?.supported||!pkg){root.insertAdjacentHTML('beforeend',`<section id="dependency-setup-modal" class="dependency-setup-modal" role="dialog" aria-modal="true" aria-labelledby="dependency-setup-title"><div class="dependency-setup-card"><button type="button" class="modal-close" aria-label="Close tool setup" data-action="closeDependencySetup">×</button><span class="kicker">FIRST-TIME SETUP</span><h2 id="dependency-setup-title">Database tools</h2><p>Automatic downloads are not available for this server platform. Use the manual portable-tool instructions in the setup guide.</p><div class="callout dependency-warning">Supported automatic packages currently cover Windows x64 and Linux x64. Existing system tools and configured binary paths remain supported.</div><div class="form-actions"><button type="button" class="secondary" data-action="closeDependencySetup">Close</button></div></div></section>`);openDialog($('#dependency-setup-modal'),{onDismiss:closeDependencySetup});return}root.insertAdjacentHTML('beforeend',`<section id="dependency-setup-modal" class="dependency-setup-modal" role="dialog" aria-modal="true" aria-labelledby="dependency-setup-title"><div class="dependency-setup-card"><button type="button" class="modal-close" aria-label="Close tool setup" data-action="closeDependencySetup">×</button><span class="kicker">FIRST-TIME SETUP</span><h2 id="dependency-setup-title">Prepare database tools</h2><p>VaultBack can download the official MariaDB community client pack and use its compatible client and dump tools for both MySQL and MariaDB connections.</p><div class="dependency-package-card"><div><b>MariaDB ${esc(pkg.version)} portable client pack</b><small>Official source: ${esc(pkg.source||'MariaDB archive')}</small></div><span class="tag">Verified download</span></div><div class="callout">Only the command-line client tools are installed. No database server is installed, and your credentials are not sent to MariaDB.</div><div id="dependency-install-status" aria-live="polite"><div class="dependency-install-status"><div class="dependency-install-status-head"><b>Ready to download</b><span>Not started</span></div></div></div><div class="form-actions"><button type="button" class="secondary" data-action="closeDependencySetup">Close</button><button type="button" class="primary" id="start-dependency-install">Download and install</button></div></div></section>`);openDialog($('#dependency-setup-modal'),{onDismiss:closeDependencySetup});const start=$('#start-dependency-install');const status=$('#dependency-install-status');start.onclick=async()=>{start.disabled=true;try{let job=await api('/api/dependencies/install',{method:'POST',body:JSON.stringify({})});status.innerHTML=dependencyInstallMarkup(job);while(!['completed','failed'].includes(job.state)){await new Promise(resolve=>setTimeout(resolve,900));job=await api(`/api/dependencies/install/${encodeURIComponent(job.id)}`);status.innerHTML=dependencyInstallMarkup(job)}if(job.state==='completed'){await loadHealthDetails();toast('Database tools are ready')}else start.disabled=false}catch(e){status.innerHTML=`<div class="callout dependency-warning">${esc(e.message)}</div>`;start.disabled=false}}}
 function storageDescription(s){const c=s.config||{};return s.type==='local'?c.path||'Local path':s.type==='ftp'?`${c.host||'FTP host'} · ${c.remotePath||'/'}`:s.type==='webdav'?c.url||'WebDAV URL':s.type==='google-drive'?'Google Drive folder':s.type==='s3'?`S3 · ${c.bucket||'bucket'}${c.objectLockRequired?' · Object Lock':''}`:`OneDrive · ${c.remotePath||'root'}`}
 function field(label,name,value='',type='text',extra=''){return `<div class="field"><label for="field-${esc(name)}">${label}</label><input id="field-${esc(name)}" name="${name}" type="${type}" value="${esc(value)}" ${extra}/></div>`}
 function authPasswordField(extra='') { return `<div class="field password-field"><label for="auth-password">Password</label><div class="password-input-wrap"><input id="auth-password" name="password" type="password" ${extra}/><button type="button" class="password-toggle" id="auth-password-toggle" aria-label="Show password" aria-pressed="false" title="Show password"><span aria-hidden="true">&#128065;</span></button></div></div>`; }
@@ -224,11 +289,65 @@ function initializeAuthPasswordToggle() {
   };
 }
 function selectField(label,name,options,value=''){return `<div class="field"><label for="field-${esc(name)}">${label}</label><select id="field-${esc(name)}" name="${name}">${options.map(o=>`<option value="${esc(o[0])}" ${o[0]===value?'selected':''}>${esc(o[1])}</option>`).join('')}</select></div>`}
-async function deleteConnection(id){if(!await confirmAction('Delete this database and all schedules that use it?','Delete database connection'))return;const button=document.querySelector(`button[onclick="deleteConnection('${id}')"]`);try{await withButtonBusy(button,async()=>{await api(`/api/connections/${id}`,{method:'DELETE'});await loadAll();toast('Database deleted')},'Deleting…')}catch(e){toast(e.message,true)}}
-async function deleteStorage(id){if(!await confirmAction('Delete this storage target and all schedules that use it?','Delete storage target'))return;const button=document.querySelector(`button[onclick="deleteStorage('${id}')"]`);try{await withButtonBusy(button,async()=>{await api(`/api/storage/${id}`,{method:'DELETE'});await loadAll();toast('Storage target deleted')},'Deleting…')}catch(e){toast(e.message,true)}}
-async function deleteJob(id){if(!await confirmAction('Delete this schedule and its backup run history?','Delete schedule'))return;const button=document.querySelector(`button[onclick="deleteJob('${id}')"]`);try{await withButtonBusy(button,async()=>{await api(`/api/jobs/${id}`,{method:'DELETE'});await loadAll();toast('Schedule deleted')},'Deleting…')}catch(e){toast(e.message,true)}}
-async function testStorage(buttonOrId,id){const targetId=id||buttonOrId;const button=id?buttonOrId:document.querySelector(`button[onclick="testStorage('${targetId}')"]`);try{await withButtonBusy(button,async()=>{const r=await api(`/api/storage/${targetId}/test`,{method:'POST'});toast(r.message)},'Testing storage…')}catch(e){toast(e.message,true)}}
-async function checkStorageHealth(buttonOrId,id){const targetId=id||buttonOrId;const button=id?buttonOrId:document.querySelector(`button[onclick="checkStorageHealth('${targetId}')"]`);try{await withButtonBusy(button,async()=>{const result=await api(`/api/storage/${targetId}/health`,{method:'POST'});state.storageHealth=await api('/api/storage/health');renderStorage();toast(result.message)},'Checking health…')}catch(e){toast(e.message,true)}}
+const REFERENCE_LABELS={schedules:['schedule','schedules'],archivedSchedules:['archived schedule','archived schedules'],runs:['backup run','backup runs'],activeExecutions:['queued or running execution','queued or running executions'],activePairs:['queued or running pair','queued or running pairs'],recoveryPlans:['recovery plan','recovery plans'],pitrSources:['enabled PITR source','enabled PITR sources'],pitrBaselines:['PITR baseline setting','PITR baseline settings'],pitrArtifacts:['PITR binlog artifact','PITR binlog artifacts'],executions:['finished execution','finished executions']};
+function referenceSummary(values={}){return Object.entries(values||{}).filter(([,count])=>Number(count)>0).map(([key,count])=>`${Number(count)} ${(REFERENCE_LABELS[key]||[key,key])[Number(count)===1?0:1]}`).join(', ')}
+// Delegated handlers for controls rendered from HTML strings. The Content-Security-Policy blocks inline
+// on* attributes, so markup names its action with data-action (arguments in data-arg and data-arg2).
+const UI_ACTIONS = {
+  openProcessModal: () => openProcessModal(),
+  setView: el => setView(el.dataset.arg),
+  closeSetupWizard: () => closeSetupWizard(),
+  closeSetupWizardAndView: el => { closeSetupWizard(); setView(el.dataset.arg); },
+  closeDependencySetup: () => closeDependencySetup(),
+  dismissDialog: el => void requestDialogClose(el.closest('[aria-modal="true"]'), 'cancel'),
+  closeRecoveryModal: () => closeRecoveryModal(),
+  closeRecoveryModalAndView: el => { closeRecoveryModal(); setView(el.dataset.arg); },
+  closeRestoreModal: () => closeRestoreModal(),
+  closePitrRehearsalModal: () => closePitrRehearsalModal(),
+  editConnection: el => editConnection(el.dataset.arg),
+  deleteConnection: el => deleteConnection(el.dataset.arg, el),
+  editStorage: el => editStorage(el.dataset.arg),
+  deleteStorage: el => deleteStorage(el.dataset.arg, el),
+  testStorage: el => testStorage(el, el.dataset.arg),
+  checkStorageHealth: el => checkStorageHealth(el, el.dataset.arg),
+  editJob: el => editJob(el.dataset.arg),
+  deleteJob: el => deleteJob(el.dataset.arg, el),
+  runJob: el => runJob(el, el.dataset.arg),
+  viewJobRuns: el => viewJobRuns(el.dataset.arg),
+  retryRun: el => retryRun(el, el.dataset.arg),
+  openRestoreModal: el => openRestoreModal(el.dataset.arg),
+  showVerificationReport: el => showVerificationReport(el.dataset.arg),
+  downloadRunArtifact: el => downloadRunArtifact(el, el.dataset.arg),
+  openPitrCaptureModal: el => openPitrCaptureModal(el.dataset.arg, el.dataset.arg2),
+  openPitrConfigurationModal: el => openPitrConfigurationModal(el.dataset.arg),
+  openPitrRehearsalModal: el => openPitrRehearsalModal(el.dataset.arg),
+  runRecoveryTest: el => runRecoveryTest(el.dataset.arg, el),
+  deleteRecoveryPlan: el => deleteRecoveryPlan(el.dataset.arg),
+  revokeFleetServer: el => revokeFleetServer(el.dataset.arg),
+  openRecoveryConnectionModal: el => openRecoveryConnectionModal(el.dataset.arg),
+  deleteRecoveryConnection: el => deleteRecoveryConnection(el.dataset.arg),
+  changeAuditPage: el => changeAuditPage(Number(el.dataset.arg)),
+  editUser: el => editUser(el.dataset.arg),
+  deleteUser: el => deleteUser(el.dataset.arg, el),
+  unlockUser: el => unlockUser(el.dataset.arg, el),
+  forceLogoutUser: el => forceLogoutUser(el.dataset.arg, el),
+  forceLogoutEveryone: () => forceLogoutEveryone()
+};
+document.addEventListener('click', event => {
+  const el = event.target?.closest?.('[data-action]');
+  const action = el && !el.disabled && Object.prototype.hasOwnProperty.call(UI_ACTIONS, el.dataset.action) ? UI_ACTIONS[el.dataset.action] : null;
+  if (action) action(el, event);
+});
+document.addEventListener('submit', event => { if (event.target?.matches?.('form[data-no-submit]')) event.preventDefault(); });
+// End of delegated UI actions.
+const DELETE_TARGETS={job:{path:'jobs',handler:'deleteJob',noun:'schedule',title:'Delete schedule'},connection:{path:'connections',handler:'deleteConnection',noun:'database connection',title:'Delete database connection'},storage:{path:'storage',handler:'deleteStorage',noun:'storage target',title:'Delete storage target'}};
+// Shows what still references the item: blocking references stop the delete; run history can only be kept by archiving after the typed name.
+async function deleteWithReferences(kind,id,button=null){const target=DELETE_TARGETS[kind];const url=`/api/${target.path}/${encodeURIComponent(id)}`;let refs;try{refs=await api(`${url}/references`)}catch(e){toast(e.message,true);return}const blocking=referenceSummary(refs.blocking);if(blocking){await appDialog({title:`Cannot delete this ${target.noun}`,message:`"${refs.name}" is still used by ${blocking}. Remove or change those first.`,confirmText:'Close',showCancel:false});return}const history=referenceSummary(refs.history);let body;if(history){const typed=await appDialog({title:`Archive this ${target.noun}?`,message:`"${refs.name}" has ${history}. It cannot be deleted while history references it. Archiving hides it and stops new use; recorded runs stay listed and downloadable, and no backup files are removed.`,confirmText:'Archive',danger:true,requireText:refs.name});if(!typed)return;body=JSON.stringify({mode:'archive',confirmName:typed})}else if(!await confirmAction(`Delete the ${target.noun} "${refs.name}"? Nothing references it.`,target.title))return;try{await withButtonBusy(button,async()=>{const result=await api(url,body?{method:'DELETE',body}:{method:'DELETE'});await loadAll();toast(result.archived?`Archived ${refs.name}`:`Deleted ${refs.name}`)},history?'Archiving…':'Deleting…')}catch(e){toast(e.message,true)}}
+async function deleteConnection(id,button){return deleteWithReferences('connection',id,button)}
+async function deleteStorage(id,button){return deleteWithReferences('storage',id,button)}
+async function deleteJob(id,button){return deleteWithReferences('job',id,button)}
+async function testStorage(buttonOrId,id){const targetId=id||buttonOrId;const button=id?buttonOrId:null;try{await withButtonBusy(button,async()=>{const r=await api(`/api/storage/${targetId}/test`,{method:'POST'});toast(r.message)},'Testing storage…')}catch(e){toast(e.message,true)}}
+async function checkStorageHealth(buttonOrId,id){const targetId=id||buttonOrId;const button=id?buttonOrId:null;try{await withButtonBusy(button,async()=>{const result=await api(`/api/storage/${targetId}/health`,{method:'POST'});state.storageHealth=await api('/api/storage/health');renderStorage();toast(result.message)},'Checking health…')}catch(e){toast(e.message,true)}}
 // Bodyless POST endpoints must not receive an empty JSON body declaration.
 async function api(url, options={}){const headers={...(options.headers||{})};if(options.body!==undefined)headers['Content-Type']='application/json';const opts={...options,headers};if(opts.method&&opts.method!=='GET'&&state.csrf&&!/\/api\/auth\/(?:login|setup)$/.test(url))opts.headers['x-csrf-token']=state.csrf;const r=await fetch(url,opts);let data={};try{data=await r.json()}catch{}if(!r.ok)throw new Error(data.message||'Request failed');return data}
 
@@ -272,6 +391,42 @@ function realtimeJson(event) {
   try { return JSON.parse(event.data || '{}'); } catch { return null; }
 }
 
+// Live-update indicator state. EventSource retries on its own; while it does, the indicators say
+// "Reconnecting…", and after LIVE_STALE_AFTER_MS (or when the browser gives up) "Stale since <time>".
+const LIVE_STALE_AFTER_MS = 30000;
+let liveStaleTimer = null;
+function setLiveConnection(status) {
+  const previous = state.liveConnection || { status: 'connecting', since: null };
+  // Repeated retry errors must not restart the stale countdown or hide an earlier "stale".
+  if (status === 'reconnecting' && (previous.status === 'reconnecting' || previous.status === 'stale')) return;
+  clearTimeout(liveStaleTimer);
+  liveStaleTimer = null;
+  const since = status === 'live' || status === 'connecting' ? null : (previous.since || Date.now());
+  state.liveConnection = { status, since };
+  if (status === 'reconnecting') liveStaleTimer = setTimeout(() => setLiveConnection('stale'), LIVE_STALE_AFTER_MS);
+  renderLiveStatus();
+}
+function renderLiveStatus() {
+  const describe = window.VaultBackLive?.liveConnectionStatus;
+  if (!describe) return;
+  const active = (state.processes || []).filter(item => item.status === 'running').length;
+  const view = describe(state.liveConnection, active, value => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  const markup = `<span class="live-dot" aria-hidden="true"></span> ${esc(view.text)}`;
+  for (const selector of ['#process-live-status', '#process-modal-status']) {
+    const el = $(selector);
+    if (!el) continue;
+    el.dataset.state = view.state;
+    el.innerHTML = markup;
+  }
+  const chip = $('#live-connection-chip');
+  const chipText = $('#live-connection-text');
+  if (chip) chip.dataset.state = view.state;
+  // The header chip omits the active count and changes only with the connection state, so its
+  // status role announces connection changes rather than every process tick.
+  const headerText = view.state === 'live' ? 'Live updates' : view.text;
+  if (chipText && chipText.textContent !== headerText) chipText.textContent = headerText;
+}
+
 function connectRealtime() {
   if (!state.csrf || !window.EventSource) return;
   closeRealtime();
@@ -281,7 +436,7 @@ function connectRealtime() {
   const query = new URLSearchParams({ topics, sessionPage: String(sessionsOptions.page || 1), sessionPageSize: String(sessionsOptions.pageSize || 25), ratePage: String(usageOptions.page || 1), ratePageSize: String(usageOptions.pageSize || 25) });
   const source = new EventSource(`/api/events?${query}`, { withCredentials: true });
   realtimeSource = source;
-  source.addEventListener('connected', () => getLiveOrchestrator()?.onConnected());
+  source.addEventListener('connected', () => { setLiveConnection('live'); getLiveOrchestrator()?.onConnected(); });
   source.addEventListener('executions', event => getLiveOrchestrator()?.onExecutions(realtimeJson(event)));
   source.addEventListener('protection',event=>{const payload=realtimeJson(event);if(Array.isArray(payload)){executionUi.protection=payload;renderProtection();}});
   source.addEventListener('notification_deliveries',event=>getLiveOrchestrator()?.onNotificationDeliveries(realtimeJson(event)));
@@ -294,10 +449,7 @@ function connectRealtime() {
     renderProcesses();
     renderProcessIndicator();
     renderOverviewOperations();
-    const active = state.processes.filter(item => item.status === 'running').length;
-    const status = active ? `${active} active · live updates` : 'Live updates';
-    if ($('#process-live-status')) $('#process-live-status').innerHTML = `<span class="live-dot"></span> ${status}`;
-    if ($('#process-modal-status')) $('#process-modal-status').innerHTML = `<span class="live-dot"></span>${status}`;
+    renderLiveStatus();
   });
   source.addEventListener('sessions', event => {
     const payload = realtimeJson(event);
@@ -353,7 +505,10 @@ function connectRealtime() {
   });
   source.onerror = () => {
     // EventSource performs its own bounded reconnect loop. Do not show a toast
-    // for transient proxy/network interruptions or create fallback polling.
+    // for transient proxy/network interruptions or create fallback polling; the
+    // live indicators say "Reconnecting…" or "Stale since" instead.
+    if (realtimeSource !== source) return;
+    setLiveConnection(source.readyState === 2 ? 'stale' : 'reconnecting');
   };
 }
 
@@ -395,6 +550,10 @@ async function downloadRunArtifact(button, id) {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    if (response.headers.get('x-vaultback-verification') === 'unverified') {
+      const check = response.headers.get('x-vaultback-archive-check');
+      toast(`Downloaded, but Unverified: the SHA-256 matched, ${check === 'header-readable' ? 'but no end-of-dump marker was found at backup time, so the dump may be incomplete' : 'but no passing archive check was recorded at backup time'}.`, true);
+    }
   } catch (error) {
     toast(error.message || 'Backup download failed', true);
   } finally {
@@ -419,9 +578,9 @@ document.addEventListener('click', event => {
 
 
 function renderJobDatabaseScope(el, groups, selections, scope){const host=el.querySelector('#job-database-scope');const chosen=new Map((selections||[]).map(item=>[String(item.connectionId),new Set(item.databases||[])]));host.innerHTML=`<label for="job-database-scope-select">Backup scope</label><select id="job-database-scope-select" name="databaseScope"><option value="selected" ${scope==='selected'?'selected':''}>Selected databases</option><option value="all" ${scope==='all'?'selected':''}>All databases from selected connections</option></select><div id="job-database-checklist" class="database-checklist-host"></div>`;const draw=()=>{host.querySelectorAll('input[name="databases"]').forEach(input=>{const set=chosen.get(input.dataset.connectionId)||new Set();if(input.checked)set.add(input.value);else set.delete(input.value);chosen.set(input.dataset.connectionId,set)});const all=host.querySelector('[name=databaseScope]').value==='all';const search=String(host.querySelector('[name=databaseSearch]')?.value||'').trim().toLowerCase();const filtered=groups.map(group=>({...group,databases:group.databases.filter(name=>!search||`${group.name} ${name}`.toLowerCase().includes(search))})).filter(group=>group.databases.length);const checklist=all?'<div class="callout">Every database visible to each selected connection will be backed up.</div>':groups.length?`<input class="database-search" name="databaseSearch" type="search" placeholder="Search connection or database" value="${esc(search)}" autocomplete="off" /><div class="database-checklist grouped-database-checklist">${filtered.length?filtered.map(group=>`<fieldset class="database-group"><legend>${esc(group.name)} <small>${group.databases.length}</small></legend>${group.databases.map(name=>`<label class="database-check-item"><input type="checkbox" name="databases" data-connection-id="${esc(group.connectionId)}" value="${esc(name)}" ${chosen.get(group.connectionId)?.has(name)?'checked':''}> <span>${esc(name)}</span></label>`).join('')}</fieldset>`).join(''):'<div class="empty">No databases match this search.</div>'}</div>`:'<div class="callout">Select at least one database connection first.</div>';host.querySelector('#job-database-checklist').innerHTML=checklist;host.querySelector('[name=databaseSearch]')?.addEventListener('input',draw)};host.querySelector('[name=databaseScope]').onchange=draw;draw()}
-function renderJobObjectOptions(el, layout, selected = {}) { const host = el.querySelector('#job-object-options'); if (!host) return; const tableLayout = layout === 'table'; const values = { views: tableLayout ? false : true, routines: tableLayout ? false : true, triggers: true, events: tableLayout ? false : true, ...selected }; host.innerHTML = `<label>Database objects</label><div class="backup-object-options"><label class="backup-object-option"><input type="checkbox" name="backupObjectViews" ${values.views ? 'checked' : ''} ${tableLayout ? '' : 'disabled'}><span><b>Views</b><small>${tableLayout ? 'Add view definitions to a separate database objects file.' : 'Included automatically in this layout.'}</small></span></label><label class="backup-object-option"><input type="checkbox" name="backupObjectRoutines" ${values.routines ? 'checked' : ''} ${tableLayout ? '' : 'disabled'}><span><b>Stored procedures and functions</b><small>${tableLayout ? 'Add routines to the database objects file.' : 'Included automatically in this layout.'}</small></span></label><label class="backup-object-option"><input type="checkbox" name="backupObjectTriggers" ${values.triggers ? 'checked' : ''} ${tableLayout ? '' : 'disabled'}><span><b>Triggers</b><small>${tableLayout ? 'Include triggers with each table SQL file.' : 'Included automatically in this layout.'}</small></span></label><label class="backup-object-option"><input type="checkbox" name="backupObjectEvents" ${values.events ? 'checked' : ''} ${tableLayout ? '' : 'disabled'}><span><b>Scheduled events</b><small>${tableLayout ? 'Add event definitions to the database objects file.' : 'Included automatically in this layout.'}</small></span></label></div><div class="callout">Indexes are included automatically in each table definition. Single-file and per-database layouts already include database objects through the standard dump.</div>`; }
+function renderJobObjectOptions(el, layout, selected = {}) { const host = el.querySelector('#job-object-options'); if (!host) return; const tableLayout = layout === 'table'; const values = { views: tableLayout ? false : true, routines: tableLayout ? false : true, triggers: true, events: tableLayout ? false : true, ...selected }; host.setAttribute('role', 'group'); host.setAttribute('aria-labelledby', 'job-object-options-label'); host.innerHTML = `<span class="field-label" id="job-object-options-label">Database objects</span><div class="backup-object-options"><label class="backup-object-option"><input type="checkbox" name="backupObjectViews" ${values.views ? 'checked' : ''} ${tableLayout ? '' : 'disabled'}><span><b>Views</b><small>${tableLayout ? 'Add view definitions to a separate database objects file.' : 'Included automatically in this layout.'}</small></span></label><label class="backup-object-option"><input type="checkbox" name="backupObjectRoutines" ${values.routines ? 'checked' : ''} ${tableLayout ? '' : 'disabled'}><span><b>Stored procedures and functions</b><small>${tableLayout ? 'Add routines to the database objects file.' : 'Included automatically in this layout.'}</small></span></label><label class="backup-object-option"><input type="checkbox" name="backupObjectTriggers" ${values.triggers ? 'checked' : ''} ${tableLayout ? '' : 'disabled'}><span><b>Triggers</b><small>${tableLayout ? 'Include triggers with each table SQL file.' : 'Included automatically in this layout.'}</small></span></label><label class="backup-object-option"><input type="checkbox" name="backupObjectEvents" ${values.events ? 'checked' : ''} ${tableLayout ? '' : 'disabled'}><span><b>Scheduled events</b><small>${tableLayout ? 'Add event definitions to the database objects file.' : 'Included automatically in this layout.'}</small></span></label></div><div class="callout">Indexes are included automatically in each table definition. Single-file and per-database layouts already include database objects through the standard dump.</div>`; }
 
-function showConnectionForm(item={}){const el=$('#connection-form');el.classList.remove('hidden');el.innerHTML=formShell(item.id?'Edit database':'Add database',field('Display name','name',item.name)+selectField('Engine','engine',[['mysql','MySQL'],['mariadb','MariaDB']],item.engine||'mysql')+field('Host','host',item.host||'127.0.0.1')+field('Port','port',item.port||3306,'number')+field('Username','username',item.username||'')+field('Password','password','','password',item.id?'placeholder="Leave blank to keep current; empty passwords are supported" autocomplete="new-password"':'placeholder="Optional" autocomplete="new-password"')+`<div class="field"><label>Transport security</label><select name="ssl"><option value="false" ${!item.ssl?'selected':''}>Standard connection</option><option value="true" ${item.ssl?'selected':''}>Require SSL/TLS</option></select></div>`);const form=el.querySelector('.form-shell');const friendlyError=(message)=>message==='Internal server error'?'Could not test connection. Check that the MySQL/MariaDB client is installed and the database is reachable.':message;const readData=()=>{const f=new FormData(form);const data=Object.fromEntries(f);return {id:item.id,...data,port:Number(f.get('port')),ssl:f.get('ssl')==='true'}};const testButton=document.createElement('button');testButton.type='button';testButton.className='secondary';testButton.id='test-connection';testButton.textContent='Test connection';el.querySelector('.form-actions').insertBefore(testButton,el.querySelector('#save-form'));testButton.onclick=async()=>{try{await withButtonBusy(testButton,async()=>{const result=await api('/api/connections/test',{method:'POST',body:JSON.stringify(readData())});if(!result.ok)throw new Error(result.message);toast(result.message||'Database connection successful')},'Testing connection…')}catch(e){toast(friendlyError(e.message),true)}};$('#save-form').onclick=async()=>{const save=$('#save-form');try{await withButtonBusy(save,async()=>{const data=readData();const result=await api('/api/connections/test',{method:'POST',body:JSON.stringify(data)});if(!result.ok)throw new Error(result.message);await api('/api/connections',{method:'POST',body:JSON.stringify(data)});toast(`${result.message}; database saved`);closeForms();await loadAll()},'Saving database…')}catch(e){toast(friendlyError(e.message),true)}}}
+function showConnectionForm(item={}){const el=$('#connection-form');el.classList.remove('hidden');el.innerHTML=formShell(item.id?'Edit database':'Add database',field('Display name','name',item.name)+selectField('Engine','engine',[['mysql','MySQL'],['mariadb','MariaDB']],item.engine||'mysql')+field('Host','host',item.host||'127.0.0.1')+field('Port','port',item.port||3306,'number')+field('Username','username',item.username||'')+field('Password','password','','password',item.id?'placeholder="Leave blank to keep current; empty passwords are supported" autocomplete="new-password"':'placeholder="Optional" autocomplete="new-password"')+`<div class="field"><label for="field-ssl">Transport security</label><select id="field-ssl" name="ssl"><option value="false" ${!item.ssl?'selected':''}>Standard connection</option><option value="true" ${item.ssl?'selected':''}>Require SSL/TLS</option></select></div>`);const form=el.querySelector('.form-shell');const friendlyError=(message)=>message==='Internal server error'?'Could not test connection. Check that the MySQL/MariaDB client is installed and the database is reachable.':message;const readData=()=>{const f=new FormData(form);const data=Object.fromEntries(f);return {id:item.id,...data,port:Number(f.get('port')),ssl:f.get('ssl')==='true'}};const testButton=document.createElement('button');testButton.type='button';testButton.className='secondary';testButton.id='test-connection';testButton.textContent='Test connection';el.querySelector('.form-actions').insertBefore(testButton,el.querySelector('#save-form'));testButton.onclick=async()=>{try{await withButtonBusy(testButton,async()=>{const result=await api('/api/connections/test',{method:'POST',body:JSON.stringify(readData())});if(!result.ok)throw new Error(result.message);toast(result.message||'Database connection successful')},'Testing connection…')}catch(e){toast(friendlyError(e.message),true)}};$('#save-form').onclick=async()=>{const save=$('#save-form');try{await withButtonBusy(save,async()=>{const data=readData();const result=await api('/api/connections/test',{method:'POST',body:JSON.stringify(data)});if(!result.ok)throw new Error(result.message);await api('/api/connections',{method:'POST',body:JSON.stringify(data)});toast(`${result.message}; database saved`);closeForms();await loadAll()},'Saving database…')}catch(e){toast(friendlyError(e.message),true)}}}
 
 
 
@@ -441,12 +600,38 @@ function showAuth(setup){
     const feedback=$('#auth-feedback');
     setButtonBusy(button, true, setup ? 'Creating account…' : 'Signing in…');
     feedback?.classList.remove('show');
-    try{await api(setup?'/api/auth/setup':'/api/auth/login',{method:'POST',body:JSON.stringify(Object.fromEntries(f))});const me=await api('/api/auth/me');state.userId=me.userId||'';state.isPrimary=Boolean(me.isPrimary);state.csrf=me.csrfToken;state.role=me.role||'viewer';await loadHealthDetails();$('#auth-screen').classList.add('hidden');$('#app-shell')?.classList.remove('hidden');$('#user-avatar').textContent=String(me.username||f.get('username')||'A').slice(0,1).toUpperCase();await loadAll();if(setup&&state.dependencies&&!state.dependencies.ok)void openDependencySetup()}
+    try{const result=await api(setup?'/api/auth/setup':'/api/auth/login',{method:'POST',body:JSON.stringify(Object.fromEntries(f))});if(result.mfaRequired){showMfaLoginStep(result);return}await finishSignIn(setup,f.get('username'))}
     catch(e){const message=e.message||'Unable to continue';if(feedback){feedback.textContent=message;feedback.hidden=false;feedback.classList.add('show');feedback.scrollIntoView?.({block:'nearest'})}toast(message,true);setButtonBusy(button, false)}
   };
   $('#auth-form').addEventListener('input',()=>{const feedback=$('#auth-feedback');if(feedback){feedback.hidden=true;feedback.classList.remove('show')}});
 }
-async function boot(){try{const health=await api('/api/health');state.version=String(health.version||'');const versionLabel=$('#app-version');if(versionLabel)versionLabel.textContent=state.version?`Version ${state.version}`:'Version unavailable';const status=await api('/api/auth/status');if(!status.setupComplete){showAuth(true);return}try{const me=await api('/api/auth/me');state.userId=me.userId||'';state.isPrimary=Boolean(me.isPrimary);state.csrf=me.csrfToken;state.role=me.role||'viewer';await loadHealthDetails();$('#user-avatar').textContent=me.username.slice(0,1).toUpperCase();$('#auth-loading')?.classList.add('hidden');$('#app-shell')?.classList.remove('hidden');await loadAll()}catch(e){if(state.encryption?.status==='error'){renderEncryptionBanner();toast(state.encryption.message,true)}else showAuth(false)}}catch(e){const loading=$('#auth-loading');if(loading)loading.innerHTML='<div class="auth-loading-card"><b>VaultBack</b><span>Unable to check the session. Refresh to try again.</span></div>';toast(e.message,true)}}
+// Shared end of every sign-in path: load the session, open the app and show the two-factor prompt for admins without it.
+async function finishSignIn(setup,usernameFallback){const me=await api('/api/auth/me');state.userId=me.userId||'';state.isPrimary=Boolean(me.isPrimary);state.csrf=me.csrfToken;state.role=me.role||'viewer';await loadHealthDetails();$('#auth-screen').classList.add('hidden');$('#app-shell')?.classList.remove('hidden');$('#user-avatar').textContent=String(me.username||usernameFallback||'A').slice(0,1).toUpperCase();await loadAll();applyMfaPrompt(me);if(setup&&state.dependencies&&!state.dependencies.ok)void openDependencySetup()}
+
+// Second sign-in step for accounts with two-factor authentication. No session exists until this succeeds.
+function showMfaLoginStep(challenge){
+  $('#auth-content').innerHTML=`<form id="auth-mfa-form"><h2>Two-factor authentication</h2><p>Enter the 6-digit code from your authenticator app. If you lost your device, enter one of your recovery codes instead.</p>${field('Authentication code','code','','text','autocomplete="one-time-code" autocapitalize="off" spellcheck="false" maxlength="32" required')}<div id="auth-feedback" class="auth-feedback" role="alert" aria-live="assertive" hidden></div><button class="primary" id="auth-submit" type="submit">Verify</button><button class="secondary" id="auth-mfa-cancel" type="button">Back to password</button><div class="auth-note">The code step expires after 5 minutes. Wrong codes count towards the account lockout.</div></form>`;
+  const form=$('#auth-mfa-form');const input=form.querySelector('input[name="code"]');input?.focus();
+  $('#auth-mfa-cancel').onclick=()=>showAuth(false);
+  form.addEventListener('input',()=>{const feedback=$('#auth-feedback');if(feedback){feedback.hidden=true;feedback.classList.remove('show')}});
+  form.onsubmit=async(event)=>{
+    event.preventDefault();
+    const button=$('#auth-submit');const feedback=$('#auth-feedback');
+    setButtonBusy(button,true,'Verifying…');
+    try{await api('/api/auth/login/mfa',{method:'POST',body:JSON.stringify({mfaToken:challenge.mfaToken,code:String(input?.value||'').trim()})});await finishSignIn(false,'')}
+    catch(e){const message=e.message||'Unable to continue';if(feedback){feedback.textContent=message;feedback.hidden=false;feedback.classList.add('show')}toast(message,true);setButtonBusy(button,false);if(/expired|password again/i.test(message))setTimeout(()=>showAuth(false),1500);else if(input){input.value='';input.focus()}}
+  };
+}
+
+function applyMfaPrompt(me){
+  state.mfa={enabled:Boolean(me?.mfaEnabled),required:Boolean(me?.mfaRequired),enrolmentRequired:Boolean(me?.mfaEnrolmentRequired)};
+  if(typeof window.renderMfaBanner==='function')window.renderMfaBanner(me);
+  // Administrator actions are blocked on the server until enrolment; take the admin straight to the Security section.
+  if(me?.mfaEnrolmentRequired&&!(state.currentView==='settings'&&new URLSearchParams(window.location.search).get('section')==='security')){window.history.pushState({view:'settings',section:'security'},'','/settings?section=security');setView('settings',{history:false})}
+}
+window.refreshMfaPrompt=async()=>{try{applyMfaPrompt(await api('/api/auth/me'))}catch{}};
+
+async function boot(){try{const health=await api('/api/health');state.version=String(health.version||'');const versionLabel=$('#app-version');if(versionLabel)versionLabel.textContent=state.version?`Version ${state.version}`:'Version unavailable';const status=await api('/api/auth/status');if(!status.setupComplete){showAuth(true);return}try{const me=await api('/api/auth/me');state.userId=me.userId||'';state.isPrimary=Boolean(me.isPrimary);state.csrf=me.csrfToken;state.role=me.role||'viewer';await loadHealthDetails();$('#user-avatar').textContent=me.username.slice(0,1).toUpperCase();$('#auth-loading')?.classList.add('hidden');$('#app-shell')?.classList.remove('hidden');await loadAll();applyMfaPrompt(me)}catch(e){if(state.encryption?.status==='error'){renderEncryptionBanner();toast(state.encryption.message,true)}else showAuth(false)}}catch(e){const loading=$('#auth-loading');if(loading)loading.innerHTML='<div class="auth-loading-card"><b>VaultBack</b><span>Unable to check the session. Refresh to try again.</span></div>';toast(e.message,true)}}
 document.querySelectorAll('.nav-item').forEach(b=>b.onclick=event=>{if(b.tagName==='A'&&(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey))return;if(b.tagName==='A')event.preventDefault();if(b.dataset.externalHref){window.location.assign(b.dataset.externalHref);return}setView(b.dataset.view)});document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>setView(b.dataset.go));document.querySelectorAll('[data-view-link]').forEach(b=>b.onclick=()=>setView(b.dataset.viewLink));$('#new-connection').onclick=()=>showConnectionForm();$('#new-storage').onclick=()=>showStorageForm();$('#new-job').onclick=()=>{if(!state.connections.length||!state.storage.length){toast('Add a database and storage target first',true);return}showJobForm()};$('#refresh-runs').onclick=async()=>{await loadCollection('runs')};$('#logout').onclick=async()=>{try{await withButtonBusy($('#logout'),()=>api('/api/auth/logout',{method:'POST'}),'Signing out…');location.reload()}catch(e){toast(e.message,true)}};setTimeout(()=>void boot(),0);
 
 function showStorageForm(item={}){
@@ -523,7 +708,10 @@ function showJobForm(item = {}) {
   const selectedStorageTargetIds = item.storageTargetIds || (item.storageTargetId ? [item.storageTargetId] : []);
   const renderPicker = (host, items, selected, name, label, searchPlaceholder) => {
     const selectedSet = new Set(selected.map(String));
-    host.innerHTML = `<label>${esc(label)}</label><input class="multi-select-search" type="search" placeholder="${esc(searchPlaceholder)}" autocomplete="off"><div class="multi-select-list"></div>`;
+    // A group of checkboxes: the visible heading names the group, the search box is named on its own.
+    host.setAttribute('role', 'group');
+    host.setAttribute('aria-labelledby', `${host.id}-label`);
+    host.innerHTML = `<span class="field-label" id="${esc(host.id)}-label">${esc(label)}</span><input class="multi-select-search" type="search" placeholder="${esc(searchPlaceholder)}" aria-label="${esc(searchPlaceholder)}" autocomplete="off"><div class="multi-select-list"></div>`;
     const draw = () => {
       const query = String(host.querySelector('input[type="search"]')?.value || '').trim().toLowerCase();
       const visible = items.filter(item => !query || `${item.name} ${item.engine || ''} ${item.type || ''}`.toLowerCase().includes(query));
@@ -620,6 +808,8 @@ function showJobForm(item = {}) {
       data.databaseScope = form.querySelector('[name="databaseScope"]')?.value || 'selected';
       data.backupObjects = { views: Boolean(form.querySelector('[name="backupObjectViews"]')?.checked), routines: Boolean(form.querySelector('[name="backupObjectRoutines"]')?.checked), triggers: Boolean(form.querySelector('[name="backupObjectTriggers"]')?.checked), events: Boolean(form.querySelector('[name="backupObjectEvents"]')?.checked) };
       delete data.backupObjectViews; delete data.backupObjectRoutines; delete data.backupObjectTriggers; delete data.backupObjectEvents;
+      // The database list filter is not a schedule field; the API rejects unknown properties.
+      delete data.databaseSearch;
       data.retentionCount = Number(data.retentionCount);
       data.enabled = data.enabled === 'true';
       await api('/api/jobs', { method: 'POST', body: JSON.stringify({ id: item.id, ...data }) });
@@ -710,40 +900,70 @@ const processStageLabels = { preparing: 'Preparing', dumping: 'Dumping database'
 function processDuration(item) { const start = Date.parse(item.startedAt); const end = item.finishedAt ? Date.parse(item.finishedAt) : Date.now(); if (!Number.isFinite(start)) return '—'; const seconds = Math.max(0, Math.floor((end - start) / 1000)); return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`; }
 
 function formShell(title, body) {
-  return `<form class="form-shell" onsubmit="return false"><button type="button" class="modal-close" aria-label="Close dialog" onclick="closeForms()">×</button><h3>${title}</h3><div class="form-grid">${body}</div><div class="form-actions"><button type="button" class="secondary" onclick="closeForms()">Cancel</button><button type="button" class="primary" id="save-form">Save changes</button></div></form>`;
+  return `<form class="form-shell" data-no-submit><button type="button" class="modal-close" aria-label="Close dialog" data-action="dismissDialog">×</button><h3 id="form-dialog-title">${title}</h3><div class="form-grid">${body}</div><div class="form-actions"><button type="button" class="secondary" data-action="dismissDialog">Cancel</button><button type="button" class="primary" id="save-form">Save changes</button></div></form>`;
 }
 
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && document.querySelector('.form-panel:not(.hidden)')) closeForms();
-});
-document.addEventListener('click', event => {
-  if (event.target instanceof Element && event.target.matches('.form-panel:not(.hidden)')) closeForms();
-});
 
 function formatCapacity(value) { if (value === null || value === undefined) return 'Unavailable'; if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`; if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`; return `${(value / 1024 / 1024 / 1024).toFixed(1)} GB`; }
-function updateNotificationFields() { const telegram = $('#notification-provider').value === 'telegram'; $('#notification-webhook-fields').classList.toggle('hidden', telegram); $('#notification-telegram-fields').classList.toggle('hidden', !telegram); }
+function updateNotificationFields() {
+  const provider = $('#notification-provider').value;
+  const webhook = ['slack', 'teams', 'discord', 'generic'].includes(provider);
+  $('#notification-webhook-fields').classList.toggle('hidden', !webhook);
+  $('#notification-webhook-token-field')?.classList.toggle('hidden', provider !== 'generic');
+  $('#notification-telegram-fields').classList.toggle('hidden', provider !== 'telegram');
+  $('#notification-email-fields')?.classList.toggle('hidden', provider !== 'email');
+  $('#notification-smtp-plaintext-warning')?.classList.toggle('hidden', provider !== 'email' || $('#notification-smtp-security').value !== 'none');
+  const portField = $('#notification-smtp-port');
+  if (portField) portField.placeholder = { tls: '465', starttls: '587', none: '25' }[$('#notification-smtp-security').value] || '587';
+  const saved = state.notifications || {};
+  const urlField = $('#notification-webhook-url');
+  if (urlField) urlField.placeholder = saved.provider === provider && saved.webhookConfigured ? 'Saved. Leave blank to keep the current URL' : 'https://...';
+  const hint = $('#notification-webhook-hint');
+  if (hint) hint.textContent = saved.privateTargetsAllowed ? 'HTTPS only. Private intranet hosts are allowed on this server; link-local addresses stay blocked. Redirects are not followed.' : 'HTTPS only. The host must resolve to a public address; redirects are not followed.';
+}
 function renderNotificationSettingsForm() {
   const notificationForm = $('#notification-form');
   if (!notificationForm || notificationForm.dataset.dirty) return;
   const notification = state.notifications || {};
+  const smtp = notification.smtp || {};
   $('#notification-enabled').checked = Boolean(notification.enabled);
   $('#notification-provider').value = notification.provider || 'discord';
+  $('#notification-chat-id').value = notification.chatId || '';
+  $('#notification-smtp-host').value = smtp.host || '';
+  $('#notification-smtp-security').value = smtp.security || 'starttls';
+  $('#notification-smtp-port').value = smtp.port || '';
+  $('#notification-smtp-username').value = smtp.username || '';
+  $('#notification-smtp-password').placeholder = smtp.passwordConfigured ? 'Saved. Leave blank to keep current' : 'Optional for unauthenticated relays';
+  $('#notification-smtp-from').value = smtp.from || '';
+  $('#notification-smtp-to').value = smtp.to || '';
   $('#notify-success').checked = Boolean(notification.events?.backup_success);
   $('#notify-failed').checked = notification.events?.backup_failed !== false;
-  $('#notify-retry').checked = notification.events?.backup_retry !== false;
   $('#notify-recovered').checked = notification.events?.backup_recovered !== false;
   $('#notify-missed').checked = notification.events?.backup_missed_start !== false;
   $('#notify-long-running').checked = notification.events?.backup_long_running !== false;
   $('#notify-stale').checked = notification.events?.backup_stale !== false;
   $('#notify-storage').checked = notification.events?.storage_failed !== false;
   $('#notify-capacity').checked = notification.events?.capacity_warning !== false;
+  $('#notify-restore-failed').checked = notification.events?.restore_failed !== false;
+  $('#notify-restore-success').checked = Boolean(notification.events?.restore_success);
+  $('#notify-rehearsal-failed').checked = notification.events?.rehearsal_failed !== false;
+  $('#notify-pitr-gap').checked = notification.events?.pitr_gap !== false;
   updateNotificationFields();
 }
 async function loadNotificationSettings() {
   try { state.notifications = await api('/api/settings/notifications'); renderNotificationSettingsForm(); }
   catch (error) { toast(error.message || 'Unable to load notification settings', true); }
 }
-async function saveNotifications() { const button = $('#save-notifications'); try { await withButtonBusy(button, async () => { await api('/api/settings/notifications', { method: 'POST', body: JSON.stringify({ enabled: $('#notification-enabled').checked, provider: $('#notification-provider').value, webhookUrl: $('#notification-webhook-url').value, webhookToken: $('#notification-webhook-token').value, botToken: $('#notification-bot-token').value, chatId: $('#notification-chat-id').value, events: { backup_success: $('#notify-success').checked, backup_failed: $('#notify-failed').checked, backup_recovered: $('#notify-recovered')?.checked, backup_missed_start: $('#notify-missed')?.checked, backup_long_running: $('#notify-long-running')?.checked, backup_stale: $('#notify-stale')?.checked, storage_failed: $('#notify-storage')?.checked, capacity_warning: $('#notify-capacity').checked } }) }); toast('Notification settings saved'); state.notifications = await api('/api/settings/notifications'); $('#notification-form').dataset.dirty = ''; renderSettings(); }, 'Saving settings…'); } catch (e) { toast(e.message, true); } }
+function notificationSmtpPayload() {
+  const port = Number($('#notification-smtp-port').value);
+  return { host: $('#notification-smtp-host').value.trim(), security: $('#notification-smtp-security').value, ...(port ? { port } : {}), username: $('#notification-smtp-username').value.trim(), password: $('#notification-smtp-password').value, from: $('#notification-smtp-from').value.trim(), to: $('#notification-smtp-to').value.trim() };
+}
+async function sendTestNotification() {
+  if ($('#notification-form')?.dataset.dirty) { toast('Save your notification changes before sending a test', true); return; }
+  try { await withButtonBusy($('#test-notification'), async () => { await api('/api/settings/notifications/test', { method: 'POST', body: '{}' }); toast('Test notification sent. Check the destination.'); }, 'Sending…'); }
+  catch (e) { toast(e.message, true); }
+}
+async function saveNotifications() { const button = $('#save-notifications'); try { await withButtonBusy(button, async () => { const provider = $('#notification-provider').value; await api('/api/settings/notifications', { method: 'POST', body: JSON.stringify({ enabled: $('#notification-enabled').checked, provider, webhookUrl: $('#notification-webhook-url').value, webhookToken: $('#notification-webhook-token').value, botToken: $('#notification-bot-token').value, chatId: $('#notification-chat-id').value, ...(provider === 'email' ? { smtp: notificationSmtpPayload() } : {}), events: { backup_success: $('#notify-success').checked, backup_failed: $('#notify-failed').checked, restore_success: $('#notify-restore-success')?.checked, restore_failed: $('#notify-restore-failed')?.checked, rehearsal_failed: $('#notify-rehearsal-failed')?.checked, pitr_gap: $('#notify-pitr-gap')?.checked, backup_recovered: $('#notify-recovered')?.checked, backup_missed_start: $('#notify-missed')?.checked, backup_long_running: $('#notify-long-running')?.checked, backup_stale: $('#notify-stale')?.checked, storage_failed: $('#notify-storage')?.checked, capacity_warning: $('#notify-capacity').checked } }) }); toast('Notification settings saved'); state.notifications = await api('/api/settings/notifications'); $('#notification-form').dataset.dirty = ''; $('#notification-webhook-url').value = ''; $('#notification-webhook-token').value = ''; $('#notification-bot-token').value = ''; $('#notification-smtp-password').value = ''; renderSettings(); }, 'Saving settings…'); } catch (e) { toast(e.message, true); } }
 function renderEnvironmentSettings() {
   const panel = $('#environment-panel');
   if (!panel) return;
@@ -769,13 +989,13 @@ async function saveEnvironment(restart = false) {
   const button = restart ? $('#apply-environment') : $('#save-environment');
   const environment = $('#runtime-environment')?.value || 'development';
   if (restart && !await appDialog({ title: 'Apply environment and restart?', message: `VaultBack will switch to ${environment} mode and restart through the configured process manager. Production hides detailed server errors and enables rate limiting; development does not.`, confirmText: 'Save and restart', cancelText: 'Cancel', danger: environment === 'production' })) return;
-  try { await withButtonBusy(button, async () => { const result = await api('/api/settings/environment', { method: 'POST', body: JSON.stringify({ environment, restart }) }); state.environment = result; $('#runtime-environment').dataset.dirty = ''; renderEnvironmentSettings(); toast(result.message || (restart ? 'Environment saved; restart requested' : 'Environment saved')); }, restart ? 'Applying…' : 'Saving…'); } catch (e) { toast(e.message, true); }
+  try { await withButtonBusy(button, async () => { const result = await api('/api/settings/environment', { method: 'POST', body: JSON.stringify({ environment, restart }) }); state.environment = result; $('#runtime-environment').dataset.dirty = ''; renderEnvironmentSettings(); toast(result.message || (restart ? 'Environment saved; restart requested' : 'Environment saved')); if (restart && result.ok) await confirmServerRestart(button); }, restart ? 'Applying…' : 'Saving…'); } catch (e) { toast(e.message, true); }
 }
-async function deleteUser(id) { if (!await confirmAction('Remove this user account? Existing sessions for the account will stop working.','Delete user')) return; const button=document.querySelector(`button[onclick="deleteUser('${encodeURIComponent(id)}')"]`); try { await withButtonBusy(button, async()=>{ await api(`/api/auth/users/${encodeURIComponent(id)}`, { method: 'DELETE' }); await loadCollection('users'); toast('User deleted'); }, 'Deleting…'); } catch (e) { toast(e.message, true); } }
+async function deleteUser(id, button = null) { if (!await confirmAction('Remove this user account? Existing sessions for the account will stop working.','Delete user')) return; try { await withButtonBusy(button, async()=>{ await api(`/api/auth/users/${encodeURIComponent(id)}`, { method: 'DELETE' }); await loadCollection('users'); toast('User deleted'); }, 'Deleting…'); } catch (e) { toast(e.message, true); } }
 async function exportSafeConfig() { try { const data = await api('/api/settings/export'); const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `vaultback-config-${new Date().toISOString().slice(0, 10)}.json`; link.click(); URL.revokeObjectURL(link.href); toast('Safe configuration exported'); } catch (e) { toast(e.message, true); } }
 
-function openSetupWizard() { const wizard = $('#setup-wizard'); wizard.innerHTML = `<div class="setup-wizard-card"><button class="modal-close" aria-label="Close guided setup" onclick="closeSetupWizard()">×</button><span class="kicker">FIRST-TIME SETUP</span><h2>Let’s make your first backup</h2><p>Complete these four steps. You can leave and return at any time.</p><div class="wizard-step"><b>1. Add a database</b><span>Connect MySQL or MariaDB and test the credentials.</span><button class="secondary" onclick="closeSetupWizard();setView('connections')">Open Databases</button></div><div class="wizard-step"><b>2. Add storage</b><span>Choose local disk, FTP/FTPS, Synology, or cloud storage.</span><button class="secondary" onclick="closeSetupWizard();setView('storage')">Open Storage</button></div><div class="wizard-step"><b>3. Create a schedule</b><span>Select databases, time, retention, compression, and encryption.</span><button class="secondary" onclick="closeSetupWizard();setView('jobs')">Open Schedules</button></div><div class="wizard-step"><b>4. Run and verify</b><span>Run one backup manually, then check Backup history.</span><button class="secondary" onclick="closeSetupWizard();setView('runs')">Open History</button></div></div>`; wizard.classList.remove('hidden'); }
-function closeSetupWizard() { $('#setup-wizard').classList.add('hidden'); }
+function openSetupWizard() { const wizard = $('#setup-wizard'); wizard.innerHTML = `<div class="setup-wizard-card"><button class="modal-close" aria-label="Close guided setup" data-action="closeSetupWizard">×</button><span class="kicker">FIRST-TIME SETUP</span><h2>Let’s make your first backup</h2><p>Complete these four steps. You can leave and return at any time.</p><div class="wizard-step"><b>1. Add a database</b><span>Connect MySQL or MariaDB and test the credentials.</span><button class="secondary" data-action="closeSetupWizardAndView" data-arg="connections">Open Databases</button></div><div class="wizard-step"><b>2. Add storage</b><span>Choose local disk, FTP/FTPS, Synology, or cloud storage.</span><button class="secondary" data-action="closeSetupWizardAndView" data-arg="storage">Open Storage</button></div><div class="wizard-step"><b>3. Create a schedule</b><span>Select databases, time, retention, compression, and encryption.</span><button class="secondary" data-action="closeSetupWizardAndView" data-arg="jobs">Open Schedules</button></div><div class="wizard-step"><b>4. Run and verify</b><span>Run one backup manually, then check Backup history.</span><button class="secondary" data-action="closeSetupWizardAndView" data-arg="runs">Open History</button></div></div>`; wizard.classList.remove('hidden'); openDialog(wizard.querySelector('.setup-wizard-card'), { backdrop: wizard, bodyClass: 'setup-wizard-open', onDismiss: closeSetupWizard }); }
+function closeSetupWizard() { const wizard = $('#setup-wizard'); wizard.classList.add('hidden'); releaseDialog(wizard.querySelector('.setup-wizard-card')); }
 
 // The API never returns secret fields. On edit these inputs remain blank and
 // the server preserves the existing encrypted value when blank is submitted.
@@ -813,30 +1033,34 @@ function updateRoleUi() {
   document.querySelectorAll('.admin-only-setting').forEach(item => item.classList.toggle('hidden', !canConfigure));
 }
 
-function mountFormModal(id) {
+// Database, storage and schedule forms: rendered by `render`, then registered with the dialog manager,
+// which asks before Escape, the backdrop or Cancel discards changed input.
+function mountFormModal(id, render) {
   const root = document.getElementById('modal-root');
   const form = document.getElementById(id);
-  if (root && form && form.parentElement !== root) root.appendChild(form);
-  document.body.classList.add('modal-open');
+  if (!form) return;
+  const opener = document.activeElement;
+  if (root && form.parentElement !== root) root.appendChild(form);
+  render();
+  openDialog(form, { onDismiss: closeForms, guardUnsaved: true, labelledBy: 'form-dialog-title', opener });
 }
 
-function closeForms() { ['connection-form', 'storage-form', 'job-form'].forEach(id => { const form = document.getElementById(id); if (form) { form.classList.add('hidden'); form.innerHTML = ''; } }); if ($('#user-form')?.classList.contains('hidden')) document.body.classList.remove('modal-open'); }
+function closeForms() { ['connection-form', 'storage-form', 'job-form'].forEach(id => { const form = document.getElementById(id); if (form) { form.classList.add('hidden'); form.innerHTML = ''; releaseDialog(form); } }); }
 
-function editConnection(id) { mountFormModal('connection-form'); showConnectionForm(state.connections.find(x => x.id === id)); }
-function editStorage(id) { mountFormModal('storage-form'); showStorageForm(state.storage.find(x => x.id === id)); }
-function editJob(id) { mountFormModal('job-form'); showJobForm(state.jobs.find(x => x.id === id)); }
-document.getElementById('new-connection').onclick = () => { mountFormModal('connection-form'); showConnectionForm(); };
-document.getElementById('new-storage').onclick = () => { mountFormModal('storage-form'); showStorageForm(); };
-document.getElementById('new-job').onclick = () => { if (!state.connections.length || !state.storage.length) { toast('Add a database and storage target first', true); return; } mountFormModal('job-form'); showJobForm(); };
+function editConnection(id) { mountFormModal('connection-form', () => showConnectionForm(state.connections.find(x => x.id === id))); }
+function editStorage(id) { mountFormModal('storage-form', () => showStorageForm(state.storage.find(x => x.id === id))); }
+function editJob(id) { mountFormModal('job-form', () => showJobForm(state.jobs.find(x => x.id === id))); }
+document.getElementById('new-connection').onclick = () => { mountFormModal('connection-form', () => showConnectionForm()); };
+document.getElementById('new-storage').onclick = () => { mountFormModal('storage-form', () => showStorageForm()); };
+document.getElementById('new-job').onclick = () => { if (!state.connections.length || !state.storage.length) { toast('Add a database and storage target first', true); return; } mountFormModal('job-form', () => showJobForm()); };
 document.getElementById('new-recovery-plan')?.addEventListener('click', openRecoveryPlanModal);
-document.getElementById('new-recovery-connection')?.addEventListener('click', () => openRecoveryConnectionModal());
 document.getElementById('refresh-recovery')?.addEventListener('click', () => void withButtonBusy(document.getElementById('refresh-recovery'), loadRecovery, 'Refreshing…'));
 document.getElementById('enroll-fleet')?.addEventListener('click', enrollFleetServer);
 
 function collectionQuery(key) { const options = state.list[key]; const params = new URLSearchParams({ page: String(options.page), pageSize: String(options.pageSize) }); if (options.search) params.set('search', options.search); if (options.status) params.set('status', options.status); return `?${params}`; }
 function collectionControls(key, targetId, placeholder, withStatus = false) {
   const host = document.getElementById(targetId); if (!host || host.dataset.bound) return;
-  host.innerHTML = `<div class="list-toolbar"><input id="${key}-search" type="search" placeholder="${placeholder}" autocomplete="off" /><select id="${key}-page-size" aria-label="${key} page size"><option value="25">25 per page</option><option value="50">50 per page</option><option value="100">100 per page</option></select>${withStatus ? `<select id="${key}-status" aria-label="Backup status"><option value="">All statuses</option><option value="success">Success</option><option value="failed">Failed</option><option value="running">Running</option></select>` : ''}<span id="${key}-summary" class="list-summary"></span></div>`;
+  host.innerHTML = `<div class="list-toolbar"><input id="${key}-search" type="search" placeholder="${placeholder}" aria-label="${placeholder}" autocomplete="off" /><select id="${key}-page-size" aria-label="${key} page size"><option value="25">25 per page</option><option value="50">50 per page</option><option value="100">100 per page</option></select>${withStatus ? `<select id="${key}-status" aria-label="Backup status"><option value="">All statuses</option><option value="success">Success</option><option value="failed">Failed</option><option value="running">Running</option></select>` : ''}<span id="${key}-summary" class="list-summary"></span></div>`;
   const search = document.getElementById(`${key}-search`); const size = document.getElementById(`${key}-page-size`); const status = withStatus ? document.getElementById(`${key}-status`) : null; if (!search || !size) { host.dataset.bound = '1'; return; } search.value = state.list[key].search || ''; size.value = String(state.list[key].pageSize); if (status) status.value = state.list[key].status || '';
   const refresh = () => { state.list[key].search = search.value.trim(); state.list[key].page = 1; if (status) state.list[key].status = status.value; void loadCollection(key); };
   search.addEventListener('input', () => { clearTimeout(vaultbackSearchTimers[key]); vaultbackSearchTimers[key] = setTimeout(refresh, 300); });
@@ -892,9 +1116,9 @@ async function loadDashboardRuns() {
   renderDashboard();
 }
 
-function renderConnections() { collectionControls('connections', 'connections-controls', 'Search name, host, user, or database'); const el = $('#connections-list'); const actions = state.role === 'admin' ? c => `<button class="small-button" onclick="editConnection('${c.id}')">Edit</button><button class="small-button danger" onclick="deleteConnection('${c.id}')">Delete</button>` : () => '<span class="hint">Administrator access is required to change credentials.</span>'; el.innerHTML = state.pageData.connections.map(c => `<article class="card"><div class="card-top"><div><h3>${esc(c.name)}</h3><p>${esc(c.username)}@${esc(c.host)}:${c.port}</p></div><span class="tag">${esc(c.engine)}</span></div><div class="card-meta"><span>Credentials</span><b>Encrypted</b></div><div class="card-actions">${actions(c)}</div></article>`).join('') || '<div class="empty">No database connections match this search.</div>'; renderCollectionPagination('connections', 'connections-pagination'); }
-function renderStorage() { collectionControls('storage', 'storage-controls', 'Search storage name or type'); const el = $('#storage-list'); const actions = state.role === 'admin' ? s => `<button class="small-button" onclick="checkStorageHealth('${s.id}')">Health check</button><button class="small-button" onclick="testStorage('${s.id}')">Test</button><button class="small-button" onclick="editStorage('${s.id}')">Edit</button><button class="small-button danger" onclick="deleteStorage('${s.id}')">Delete</button>` : s => `<button class="small-button" onclick="testStorage('${s.id}')">Test</button><span class="hint">Administrator access is required to change credentials.</span>`; el.innerHTML = state.pageData.storage.map(s => { const health = state.storageHealth.find(item => item.targetId === s.id); const healthLabel = health ? `${health.status === 'healthy' ? 'Healthy' : 'Unavailable'}${health.checkedAt ? ` · ${fmtDate(health.checkedAt)}` : ''}` : 'Not checked'; return `<article class="card"><div class="card-top"><div><h3>${esc(s.name)}</h3><p>${esc(storageDescription(s))}</p></div><span class="tag">${esc(s.type)}</span></div><div class="card-meta"><span>Credentials</span><b>Encrypted</b></div><div class="card-meta"><span>Health</span><b class="status ${health?.status === 'healthy' ? 'success' : health?.status === 'unavailable' ? 'failed' : ''}">${esc(healthLabel)}</b></div><div class="card-actions">${actions(s)}</div></article>`; }).join('') || '<div class="empty">No storage targets match this search.</div>'; renderCollectionPagination('storage', 'storage-pagination'); }
-function renderJobs() { collectionControls('jobs', 'jobs-controls', 'Search schedule, database, storage, or cron'); const el = $('#jobs-list'); const admin = state.role === 'admin'; el.innerHTML = state.pageData.jobs.map(j => { const connectionIds = j.databaseConnectionIds || (j.databaseConnectionId ? [j.databaseConnectionId] : []); const storageIds = j.storageTargetIds || (j.storageTargetId ? [j.storageTargetId] : []); const databaseNames = connectionIds.map(id => state.connections.find(c => c.id === id)?.name || 'Missing database').join(', '); const storageNames = storageIds.map(id => state.storage.find(s => s.id === id)?.name || 'Missing target').join(', '); const configActions = admin ? `<button class="small-button" onclick="editJob('${j.id}')">Edit</button><button class="small-button danger" onclick="deleteJob('${j.id}')">Delete</button>` : ''; const layout = j.backupLayout === 'database' ? 'Per database' : j.backupLayout === 'table' ? 'Per table' : 'Single file'; const compression = j.compression === 'gzip' ? 'GZIP' : j.compression === 'zip' ? 'ZIP' : 'RAW'; return `<article class="card"><div class="card-top"><div><h3>${esc(j.name)}</h3><p>${esc(databaseNames || 'Missing database')} → ${esc(storageNames || 'Missing target')}</p></div><span class="tag">${j.enabled ? 'ACTIVE' : 'PAUSED'}</span></div><div class="card-meta"><span>${esc(j.cronExpression)} · ${esc(j.timezone)}</span><b>${layout} · ${compression} · ${j.retentionCount} kept</b></div><div class="card-meta"><span>SQL INSERTs</span><b>${j.insertMode === 'single-row' ? 'One row per INSERT' : 'Grouped rows'}</b></div><div class="card-meta"><span>Protection</span><b>${j.backupEncryption === 'aes-256-gcm' ? 'AES-256-GCM' : 'Archive only'}</b></div><div class="card-meta"><span>Next run</span><b>${fmtDate(j.nextRunAt)}</b></div><div class="card-actions">${admin ? `<button class="small-button" onclick="runJob('${j.id}')">Run now</button>` : ''}<button class="small-button" id="job-runs-button-${j.id}" onclick="viewJobRuns('${j.id}')">View backups</button>${configActions}</div><div id="job-runs-${j.id}" class="job-runs hidden"></div></article>`; }).join('') || '<div class="empty">No schedules match this search.</div>'; renderCollectionPagination('jobs', 'jobs-pagination'); }
+function renderConnections() { collectionControls('connections', 'connections-controls', 'Search name, host, user, or database'); const el = $('#connections-list'); const actions = state.role === 'admin' ? c => `<button class="small-button" data-action="editConnection" data-arg="${esc(c.id)}">Edit</button><button class="small-button danger" data-action="deleteConnection" data-arg="${esc(c.id)}">Delete</button>` : () => '<span class="hint">Administrator access is required to change credentials.</span>'; el.innerHTML = state.pageData.connections.map(c => `<article class="card"><div class="card-top"><div><h3>${esc(c.name)}</h3><p>${esc(c.username)}@${esc(c.host)}:${c.port}</p></div><span class="tag">${esc(c.engine)}</span></div><div class="card-meta"><span>Credentials</span><b>Encrypted</b></div><div class="card-actions">${actions(c)}</div></article>`).join('') || '<div class="empty">No database connections match this search.</div>'; renderCollectionPagination('connections', 'connections-pagination'); }
+function renderStorage() { collectionControls('storage', 'storage-controls', 'Search storage name or type'); const el = $('#storage-list'); const actions = state.role === 'admin' ? s => `<button class="small-button" data-action="checkStorageHealth" data-arg="${esc(s.id)}">Health check</button><button class="small-button" data-action="testStorage" data-arg="${esc(s.id)}">Test</button><button class="small-button" data-action="editStorage" data-arg="${esc(s.id)}">Edit</button><button class="small-button danger" data-action="deleteStorage" data-arg="${esc(s.id)}">Delete</button>` : s => `<button class="small-button" data-action="testStorage" data-arg="${esc(s.id)}">Test</button><span class="hint">Administrator access is required to change credentials.</span>`; el.innerHTML = state.pageData.storage.map(s => { const health = state.storageHealth.find(item => item.targetId === s.id); const healthLabel = health ? `${health.status === 'healthy' ? 'Healthy' : 'Unavailable'}${health.checkedAt ? ` · ${fmtDate(health.checkedAt)}` : ''}` : 'Not checked'; return `<article class="card"><div class="card-top"><div><h3>${esc(s.name)}</h3><p>${esc(storageDescription(s))}</p></div><span class="tag">${esc(s.type)}</span></div><div class="card-meta"><span>Credentials</span><b>Encrypted</b></div><div class="card-meta"><span>Health</span><b class="status ${health?.status === 'healthy' ? 'success' : health?.status === 'unavailable' ? 'failed' : ''}">${esc(healthLabel)}</b></div><div class="card-actions">${actions(s)}</div></article>`; }).join('') || '<div class="empty">No storage targets match this search.</div>'; renderCollectionPagination('storage', 'storage-pagination'); }
+function renderJobs() { collectionControls('jobs', 'jobs-controls', 'Search schedule, database, storage, or cron'); const el = $('#jobs-list'); const admin = state.role === 'admin'; el.innerHTML = state.pageData.jobs.map(j => { const connectionIds = j.databaseConnectionIds || (j.databaseConnectionId ? [j.databaseConnectionId] : []); const storageIds = j.storageTargetIds || (j.storageTargetId ? [j.storageTargetId] : []); const databaseNames = connectionIds.map(id => state.connections.find(c => c.id === id)?.name || 'Missing database').join(', '); const storageNames = storageIds.map(id => state.storage.find(s => s.id === id)?.name || 'Missing target').join(', '); const configActions = admin ? `<button class="small-button" data-action="editJob" data-arg="${esc(j.id)}">Edit</button><button class="small-button danger" data-action="deleteJob" data-arg="${esc(j.id)}">Delete</button>` : ''; const layout = j.backupLayout === 'database' ? 'Per database' : j.backupLayout === 'table' ? 'Per table' : 'Single file'; const compression = j.compression === 'gzip' ? 'GZIP' : j.compression === 'zip' ? 'ZIP' : 'RAW'; return `<article class="card"><div class="card-top"><div><h3>${esc(j.name)}</h3><p>${esc(databaseNames || 'Missing database')} → ${esc(storageNames || 'Missing target')}</p></div><span class="tag">${j.enqueueErrorAt ? 'QUEUE ERROR' : j.enabled ? 'ACTIVE' : 'PAUSED'}</span></div>${j.enqueueErrorAt ? `<p class="callout" role="status">This schedule could not queue its backup ${esc(String(j.enqueueFailureCount || 0))} times in a row (error state since ${esc(fmtDate(j.enqueueErrorAt))}). It keeps retrying every minute; check its source connections and storage targets.</p>` : ''}<div class="card-meta"><span>${esc(j.cronExpression)} · ${esc(j.timezone)}</span><b>${layout} · ${compression} · ${j.retentionCount} kept</b></div><div class="card-meta"><span>SQL INSERTs</span><b>${j.insertMode === 'single-row' ? 'One row per INSERT' : 'Grouped rows'}</b></div><div class="card-meta"><span>Protection</span><b>${j.backupEncryption === 'aes-256-gcm' ? 'AES-256-GCM' : 'Archive only'}</b></div><div class="card-meta"><span>Next run</span><b>${fmtDate(j.nextRunAt)}</b></div><div class="card-actions">${admin ? `<button class="small-button" data-action="runJob" data-arg="${esc(j.id)}">Run now</button>` : ''}<button class="small-button" id="job-runs-button-${j.id}" data-action="viewJobRuns" data-arg="${esc(j.id)}">View backups</button>${configActions}</div><div id="job-runs-${j.id}" class="job-runs hidden"></div></article>`; }).join('') || '<div class="empty">No schedules match this search.</div>'; renderCollectionPagination('jobs', 'jobs-pagination'); }
 
 function overviewDateLabel(value) {
   if (!value) return '—';
@@ -1029,7 +1253,7 @@ function renderBackupActivity() {
     const style = status === 'is-success' || status === 'is-failed' ? ` style="--backup-activity-opacity:${opacity.toFixed(2)}"` : '';
     const rateLabel = total > 0 ? `${Math.round(completedRate * 100)}% completed success rate` : 'No backup actions';
     const label = `${backupActivityDateLabel(day.date)}: ${rateLabel}; ${success} successful, ${failed} failed${running ? `, ${running} running` : ''}`;
-    return `<button type="button" class="backup-activity-cell ${status}"${style} data-tooltip-date="${esc(backupActivityDateLabel(day.date))}" data-tooltip-success="${success}" data-tooltip-failed="${failed}" data-tooltip-running="${running}" aria-label="${esc(label)}" onclick="setView('runs')"></button>`;
+    return `<button type="button" class="backup-activity-cell ${status}"${style} data-tooltip-date="${esc(backupActivityDateLabel(day.date))}" data-tooltip-success="${success}" data-tooltip-failed="${failed}" data-tooltip-running="${running}" aria-label="${esc(label)}" data-action="setView" data-arg="runs"></button>`;
   }).join('');
   const successTotal = Number(data.successTotal || 0); const failedTotal = Number(data.failedTotal || 0);
   root.innerHTML = `<div class="backup-activity-summary"><span><b>${successTotal}</b> successful backup${successTotal === 1 ? '' : 's'}</span><span><b>${failedTotal}</b> failed${failedTotal === 1 ? '' : ' runs'}</span><span class="backup-activity-legend"><i class="is-success"></i>Success <i class="is-failed"></i>Failed <i class="is-empty"></i>No run</span></div><div class="backup-activity-calendar"><div class="backup-activity-weekdays" aria-hidden="true"><span>S</span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span></div><div class="backup-activity-grid" role="grid" aria-label="Backup activity for the last 26 weeks">${cellMarkup}</div></div><p class="backup-activity-note">${esc(data.from)} to ${esc(data.to)} · Select a day to open backup history.</p>`;
@@ -1091,14 +1315,14 @@ function renderDashboard() {
   $('#overview-upcoming').innerHTML = activeSchedules.slice(0, 4).map(job => {
     const storageNames = (job.storageTargetIds || [job.storageTargetId]).map(id => state.storage.find(target => target.id === id)?.name || 'Storage target missing').join(', ');
     return `<div class="overview-schedule-row"><span class="overview-schedule-dot"></span><div><b>${esc(job.name)}</b><small>${esc(storageNames)}</small></div><time>${esc(overviewDateLabel(job.nextRunAt))}</time></div>`;
-  }).join('') || `<div class="overview-empty"><b>${totalJobs ? 'No active schedules' : 'No schedules yet'}</b><span>${totalJobs ? 'Enable a schedule to keep the next recovery point moving.' : 'Create a schedule after adding a database and storage target.'}</span><button type="button" class="small-button" onclick="setView('jobs')">Open schedules</button></div>`;
+  }).join('') || `<div class="overview-empty"><b>${totalJobs ? 'No active schedules' : 'No schedules yet'}</b><span>${totalJobs ? 'Enable a schedule to keep the next recovery point moving.' : 'Create a schedule after adding a database and storage target.'}</span><button type="button" class="small-button" data-action="setView" data-arg="jobs">Open schedules</button></div>`;
 
   if (latest) {
     const latestStatus = overviewStatusLabel(latest.status);
-    const verification = latest.verificationStatus === 'passed' ? 'Archive verified' : latest.verificationStatus || 'Not verified';
+    const verification = latest.status === 'success' ? archiveCheckLabel(latest.verificationStatus) : latest.verificationStatus || 'Not verified';
     $('#overview-latest').innerHTML = `<div class="overview-latest-status ${latest.status === 'failed' ? 'is-failed' : latest.status === 'success' ? 'is-success' : 'is-running'}"><span class="status-dot"></span><b>${latestStatus}</b><time>${esc(fmtDate(latest.startedAt))}</time></div><h4>${esc(latest.jobName || 'Backup run')}</h4><p class="overview-artifact">${esc(latest.filename || latest.errorMessage || (latest.status === 'running' ? 'Backup is still running…' : 'No artifact recorded'))}</p><div class="overview-detail-grid"><div><span>Artifact size</span><b>${esc(fmtBytes(latest.sizeBytes))}</b></div><div><span>Verification</span><b>${esc(verification)}</b></div></div>${latest.status === 'failed' ? `<div class="overview-error">${esc(latest.errorMessage || 'The latest backup failed before an artifact was stored.')}</div>` : ''}`;
   } else {
-    $('#overview-latest').innerHTML = '<div class="overview-empty"><b>No backup has run yet</b><span>Your first successful run becomes the recovery point shown here.</span><button type="button" class="small-button" onclick="setView(\'jobs\')">Review schedules</button></div>';
+    $('#overview-latest').innerHTML = '<div class="overview-empty"><b>No backup has run yet</b><span>Your first successful run becomes the recovery point shown here.</span><button type="button" class="small-button" data-action="setView" data-arg="jobs">Review schedules</button></div>';
   }
 
   $('#recent-runs').innerHTML = dashboardRuns.slice(0, 5).map(run => `<div class="activity"><span class="activity-mark ${run.status === 'failed' ? 'fail' : run.status === 'running' ? 'running' : ''}"></span><div><b>${esc(run.jobName || 'Backup run')} <span class="activity-status">${esc(overviewStatusLabel(run.status))}</span></b><small>${esc(run.filename || run.errorMessage || 'Backup in progress…')}</small></div><time>${esc(fmtDate(run.startedAt))}</time></div>`).join('') || '<div class="empty">No backup runs yet. Create a schedule to get started.</div>';
@@ -1111,7 +1335,7 @@ function renderDashboard() {
   if (failed > 0) checks.unshift({ ready: false, title: 'Review failed backup runs', detail: `${failed} failed run${failed === 1 ? '' : 's'} may need a retry or destination fix.`, view: 'runs' });
   if (running > 0) checks.unshift({ ready: true, title: `${running} backup${running === 1 ? '' : 's'} running now`, detail: 'Live progress is available from the process indicator.', view: 'processes' });
   if (failed === 0 && resolvedFailures > 0) checks.push({ ready: true, title: 'Earlier backup issues resolved', detail: `${resolvedFailures} failed run${resolvedFailures === 1 ? '' : 's'} remain in history, but a later backup completed successfully.`, view: 'runs' });
-  $('#readiness').innerHTML = checks.slice(0, 4).map(check => `<button type="button" class="check-row ${check.ready ? 'is-ready' : 'is-attention'}" onclick="setView('${check.view}')"><span class="check-icon">${check.ready ? '✓' : '→'}</span><span><h4>${esc(check.title)}</h4><p>${esc(check.detail)}</p></span><span class="check-arrow">→</span></button>`).join('');
+  $('#readiness').innerHTML = checks.slice(0, 4).map(check => `<button type="button" class="check-row ${check.ready ? 'is-ready' : 'is-attention'}" data-action="setView" data-arg="${esc(check.view)}"><span class="check-icon">${check.ready ? '✓' : '→'}</span><span><h4>${esc(check.title)}</h4><p>${esc(check.detail)}</p></span><span class="check-arrow">→</span></button>`).join('');
 }
 async function runJob(buttonOrId,id) { if(state.role!=='admin')return toast('Administrator access required',true);const targetId=id||buttonOrId;try {const result=await api(`/api/jobs/${encodeURIComponent(targetId)}/executions`,{method:'POST',body:'{}'});toast('Backup execution queued');await loadExecutions();setView('runs');await inspectExecution(result.id);}catch(error){toast(error.message,true);} }
 async function retryRun(buttonOrId,id) {
@@ -1193,21 +1417,24 @@ function updateSidebarControls() {
   const mobile = isMobileSidebarViewport();
   const compact = isSidebarCompact();
   const open = shell.classList.contains('sidebar-open');
-  const label = mobile ? (open ? 'Close navigation' : 'Open navigation') : (compact ? 'Expand sidebar' : 'Collapse sidebar');
+  // Toggles keep a fixed accessible name and expose their state through aria-expanded. Inside the
+  // mobile navigation dialog the same button only closes it, so it is named as a close button.
   if (toggle) {
     toggle.classList.toggle('hidden', mobile && !open);
-    toggle.setAttribute('aria-expanded', String(mobile ? open : !compact));
-    toggle.setAttribute('aria-label', label);
-    toggle.title = label;
+    const name = mobile ? 'Close navigation' : 'Sidebar';
+    if (mobile) toggle.removeAttribute('aria-expanded');
+    else toggle.setAttribute('aria-expanded', String(!compact));
+    toggle.setAttribute('aria-label', name);
+    toggle.title = mobile ? name : (compact ? 'Expand sidebar' : 'Collapse sidebar');
     const text = toggle.querySelector('.sidebar-toggle-label');
-    if (text) text.textContent = label;
+    if (text) text.textContent = name;
     const icon = toggle.querySelector('[aria-hidden="true"]');
     if (icon) icon.textContent = mobile ? '×' : (compact ? '›' : '‹');
   }
   if (mobileToggle) {
     mobileToggle.setAttribute('aria-expanded', String(open));
-    mobileToggle.setAttribute('aria-label', label);
-    mobileToggle.title = label;
+    mobileToggle.setAttribute('aria-label', 'Navigation menu');
+    mobileToggle.title = open ? 'Close navigation' : 'Open navigation';
     const icon = mobileToggle.querySelector('[aria-hidden="true"]');
     if (icon) icon.textContent = open ? '×' : '☰';
   }
@@ -1234,6 +1461,8 @@ function setMobileSidebarOpen(open, restoreFocus = false) {
   document.body.classList.toggle('sidebar-scroll-lock', next);
   if (sidebar) {
     sidebar.setAttribute('aria-hidden', String(!next && isMobileSidebarViewport()));
+    // The closed off-canvas sidebar is hidden from assistive technology; inert also keeps its links out of the Tab order.
+    sidebar.inert = !next && isMobileSidebarViewport();
     if (next) {
       sidebar.setAttribute('role', 'dialog');
       sidebar.setAttribute('aria-modal', 'true');
@@ -1265,7 +1494,7 @@ function initializeSidebar() {
     mobileToggle.className = 'mobile-menu-toggle';
     mobileToggle.setAttribute('aria-controls', 'primary-navigation');
     mobileToggle.setAttribute('aria-expanded', 'false');
-    mobileToggle.setAttribute('aria-label', 'Open navigation');
+    mobileToggle.setAttribute('aria-label', 'Navigation menu');
     mobileToggle.title = 'Open navigation';
     mobileToggle.innerHTML = '<span aria-hidden="true">☰</span>';
     const topbar = document.querySelector('.topbar');
@@ -1314,7 +1543,7 @@ function initializeSidebar() {
     updateSidebarControls();
   });
   if (isMobileSidebarViewport()) setMobileSidebarOpen(false);
-  else sidebar.setAttribute('aria-hidden', 'false');
+  else { sidebar.setAttribute('aria-hidden', 'false'); sidebar.inert = false; }
   updateSidebarControls();
 }
 
@@ -1327,16 +1556,76 @@ initializeSidebar();
 document.getElementById('refresh-runs').onclick = () => { const button = document.getElementById('refresh-runs'); void withButtonBusy(button, () => Promise.all([loadCollection('runs'), loadDashboardRuns(), loadBackupActivity()]), 'Refreshing…'); };
 document.getElementById('refresh-processes').onclick = () => { const button = document.getElementById('refresh-processes'); void withButtonBusy(button, () => loadLiveProcesses(), 'Refreshing…'); };
 
-async function viewJobRuns(id, refresh = false) { const host = document.getElementById(`job-runs-${id}`); const button = document.getElementById(`job-runs-button-${id}`); if (!host) return; if (!refresh && !host.classList.contains('hidden')) { host.classList.add('hidden'); if (button) button.textContent = 'View backups'; return; } host.classList.remove('hidden'); if (!vaultbackJobRunPages[id]) vaultbackJobRunPages[id] = { page: 1, pageSize: 25, search: '' }; const options = vaultbackJobRunPages[id]; host.innerHTML = '<div class="hint">Loading downloadable backups…</div>'; try { const params = new URLSearchParams({ page: String(options.page), pageSize: String(options.pageSize) }); if (options.search) params.set('search', options.search); const result = await api(`/api/jobs/${encodeURIComponent(id)}/runs?${params}`); if (button) button.textContent = 'Hide backups'; const first = result.total ? ((result.page - 1) * result.pageSize) + 1 : 0; const last = Math.min(result.total, result.page * result.pageSize); host.innerHTML = `<div class="job-runs-title">Downloadable backups · ${result.total} total</div><div class="list-toolbar"><input id="job-runs-search-${id}" type="search" placeholder="Search filename" value="${esc(options.search)}" autocomplete="off" /><span class="list-summary">Showing ${first}–${last}</span></div>${result.items.length ? `<div class="job-runs-list">${result.items.map(run => `<div class="job-run-row"><div><b>${esc(run.filename)}</b><small>${esc(run.connectionName || "Unknown source")} → ${esc(run.storageTargetName || "Unknown storage")} · ${fmtDate(run.startedAt)}</small></div><span>${fmtBytes(run.sizeBytes)} <button type="button" class="small-button" onclick="downloadRunArtifact(this, '${esc(run.id)}')">Download</button></span></div>`).join('')}</div>` : '<div class="empty">No downloadable backups match this search.</div>'}<div class="pagination"><div><button class="small-button" id="job-runs-prev-${id}" ${result.page <= 1 ? 'disabled' : ''}>Previous</button><b>Page ${result.page} of ${result.pageCount}</b><button class="small-button" id="job-runs-next-${id}" ${result.page >= result.pageCount ? 'disabled' : ''}>Next</button></div></div>`; document.getElementById(`job-runs-search-${id}`).oninput = event => { clearTimeout(vaultbackSearchTimers[`job-${id}`]); vaultbackSearchTimers[`job-${id}`] = setTimeout(() => { options.search = event.target.value.trim(); options.page = 1; void viewJobRuns(id, true); }, 300); }; document.getElementById(`job-runs-prev-${id}`).onclick = () => { options.page = Math.max(1, options.page - 1); void viewJobRuns(id, true); }; document.getElementById(`job-runs-next-${id}`).onclick = () => { options.page = Math.min(result.pageCount, options.page + 1); void viewJobRuns(id, true); }; } catch (e) { host.innerHTML = `<div class="callout">Unable to load backups: ${esc(e.message)}</div>`; } }
+async function viewJobRuns(id, refresh = false) { const host = document.getElementById(`job-runs-${id}`); const button = document.getElementById(`job-runs-button-${id}`); if (!host) return; if (!refresh && !host.classList.contains('hidden')) { host.classList.add('hidden'); if (button) button.textContent = 'View backups'; return; } host.classList.remove('hidden'); if (!vaultbackJobRunPages[id]) vaultbackJobRunPages[id] = { page: 1, pageSize: 25, search: '' }; const options = vaultbackJobRunPages[id]; host.innerHTML = '<div class="hint">Loading downloadable backups…</div>'; try { const params = new URLSearchParams({ page: String(options.page), pageSize: String(options.pageSize) }); if (options.search) params.set('search', options.search); const result = await api(`/api/jobs/${encodeURIComponent(id)}/runs?${params}`); if (button) button.textContent = 'Hide backups'; const first = result.total ? ((result.page - 1) * result.pageSize) + 1 : 0; const last = Math.min(result.total, result.page * result.pageSize); host.innerHTML = `<div class="job-runs-title">Downloadable backups · ${result.total} total</div><div class="list-toolbar"><input id="job-runs-search-${id}" type="search" placeholder="Search filename" value="${esc(options.search)}" autocomplete="off" /><span class="list-summary">Showing ${first}–${last}</span></div>${result.items.length ? `<div class="job-runs-list">${result.items.map(run => `<div class="job-run-row"><div><b>${esc(run.filename)}</b><small>${esc(run.connectionName || "Unknown source")} → ${esc(run.storageTargetName || "Unknown storage")} · ${fmtDate(run.startedAt)}</small></div><span>${fmtBytes(run.sizeBytes)} <button type="button" class="small-button" data-action="downloadRunArtifact" data-arg="${esc(run.id)}">Download</button></span></div>`).join('')}</div>` : '<div class="empty">No downloadable backups match this search.</div>'}<div class="pagination"><div><button class="small-button" id="job-runs-prev-${id}" ${result.page <= 1 ? 'disabled' : ''}>Previous</button><b>Page ${result.page} of ${result.pageCount}</b><button class="small-button" id="job-runs-next-${id}" ${result.page >= result.pageCount ? 'disabled' : ''}>Next</button></div></div>`; document.getElementById(`job-runs-search-${id}`).oninput = event => { clearTimeout(vaultbackSearchTimers[`job-${id}`]); vaultbackSearchTimers[`job-${id}`] = setTimeout(() => { options.search = event.target.value.trim(); options.page = 1; void viewJobRuns(id, true); }, 300); }; document.getElementById(`job-runs-prev-${id}`).onclick = () => { options.page = Math.max(1, options.page - 1); void viewJobRuns(id, true); }; document.getElementById(`job-runs-next-${id}`).onclick = () => { options.page = Math.min(result.pageCount, options.page + 1); void viewJobRuns(id, true); }; } catch (e) { host.innerHTML = `<div class="callout">Unable to load backups: ${esc(e.message)}</div>`; } }
 
-async function exportFullConfig() { const password = $('#full-export-password').value; if (password.length < 12) { toast('Use an export password of at least 12 characters', true); return; } try { const response = await fetch('/api/settings/export/full', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': state.csrf }, body: JSON.stringify({ password }) }); if (!response.ok) { let message = 'Encrypted export failed'; try { const data = await response.json(); message = data.message || message; } catch {} throw new Error(message); } const blob = await response.blob(); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `vaultback-encrypted-export-${new Date().toISOString().slice(0, 10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); $('#full-export-password').value = ''; toast('Encrypted migration package exported'); } catch (e) { toast(e.message, true); } }
-async function importFullConfig() { const file = $('#full-import-file').files?.[0]; const password = $('#full-import-password').value; if (!file) { toast('Choose an encrypted VaultBack export package first', true); return; } if (password.length < 12) { toast('Enter the export password of at least 12 characters', true); return; } if (file.size > 60 * 1024 * 1024) { toast('The export package is too large', true); return; } try { const pkg = JSON.parse(await file.text()); const result = await api('/api/settings/import/full', { method: 'POST', body: JSON.stringify({ password, package: pkg }) }); $('#full-import-file').value = ''; $('#full-import-password').value = ''; toast(result.message || 'Import staged; restart VaultBack to activate it'); } catch (e) { toast(e.message, true); } }
+async function exportFullConfig() { const password = $('#full-export-password').value; if (password.length < 16) { toast('Use an export password of at least 16 characters', true); return; } try { const response = await fetch('/api/settings/export/full', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-csrf-token': state.csrf }, body: JSON.stringify({ password }) }); if (!response.ok) { let message = 'Encrypted export failed'; try { const data = await response.json(); message = data.message || message; } catch {} throw new Error(message); } const blob = await response.blob(); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `vaultback-encrypted-export-${new Date().toISOString().slice(0, 10)}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); $('#full-export-password').value = ''; toast('Encrypted migration package exported'); } catch (e) { toast(e.message, true); } }
+async function importFullConfig() { const file = $('#full-import-file').files?.[0]; const password = $('#full-import-password').value; const currentPassword = $('#full-import-current-password').value; const confirmation = $('#full-import-confirmation').value.trim(); if (!file) { toast('Choose an encrypted VaultBack export package first', true); return; } if (password.length < 12) { toast('Enter the password used when the package was exported', true); return; } if (!currentPassword) { toast('Enter your current password to authorize the import', true); return; } if (confirmation !== 'REPLACE CONFIGURATION') { toast('Type REPLACE CONFIGURATION to confirm the import', true); return; } if (file.size > 256 * 1024 * 1024) { toast('The export package is too large', true); return; } try { const pkg = JSON.parse(await file.text()); const result = await api('/api/settings/import/full', { method: 'POST', body: JSON.stringify({ password, currentPassword, confirmation, package: pkg }) }); $('#full-import-file').value = ''; $('#full-import-password').value = ''; $('#full-import-current-password').value = ''; $('#full-import-confirmation').value = ''; toast(result.message || 'Import staged; restart VaultBack to activate it'); } catch (e) { toast(e.message, true); } }
 function bindMigrationControls() { if (document.body.dataset.migrationBound) return; document.body.dataset.migrationBound = '1'; $('#export-full').onclick = () => void withButtonBusy($('#export-full'), exportFullConfig, 'Exporting…'); $('#import-full').onclick = () => void withButtonBusy($('#import-full'), importFullConfig, 'Importing…'); }
 async function restoreRunFromHistory(id) { return openRestoreModal(id); }
-function closeRestoreModal() { closeGuidedRestoreState(); const modal = $('#restore-modal'); if (modal) modal.remove(); document.body.classList.remove('modal-open'); }
-function openAdvancedRestoreModal(id) { const run = state.pageData.runs.find(item => item.id === id); if (!run) return toast('Backup run is no longer available', true); const restoreGeneration=guidedRestoreUi.generation; const canRename = run.databaseScope === 'selected' && Array.isArray(run.databases) && run.databases.length === 1; const root = $('#modal-root'); const connectionOptions = state.connections.map(connection => `<option value="${esc(connection.id)}" ${connection.id === run.databaseConnectionId ? 'selected' : ''}>${esc(connection.name)} · ${esc(connection.host)}:${esc(connection.port)}</option>`).join(''); root.insertAdjacentHTML('beforeend', `<section id="restore-modal" class="form-panel" role="dialog" aria-modal="true" aria-labelledby="advanced-restore-title"><form class="form-shell" onsubmit="return false"><button type="button" class="modal-close" aria-label="Close restore dialog" onclick="closeRestoreModal()">×</button><h3 id="advanced-restore-title">Advanced database restore</h3><p class="hint">Choose the destination server and whether the backup should replace its original database names or be restored under a new name.</p><div class="form-grid"><div class="field full"><label for="restore-connection">Destination database connection</label><select id="restore-connection">${connectionOptions}</select></div><div class="field full"><label for="restore-mode">Restore mode</label><select id="restore-mode"><option value="overwrite">Restore original database names (may overwrite data)</option><option value="new" ${canRename ? '' : 'disabled'}>Restore as a new database name${canRename ? '' : ' — only available for one-database backups'}</option></select></div><div id="restore-new-fields" class="field full hidden"><label for="restore-database-name">New database name</label><input id="restore-database-name" placeholder="example_restored" pattern="[A-Za-z0-9_]{1,64}" /><small class="hint">Letters, numbers, and underscores only.</small></div><div id="restore-warning" class="callout dependency-warning full"><b>Destructive action</b><br>This can overwrite the latest data in the destination database(s). Confirm that you have a recent backup and selected the correct destination.</div><label class="field full"><span><input id="restore-confirm" type="checkbox" /> I understand that existing destination data may be overwritten.</span></label></div><div class="form-actions"><button type="button" class="secondary" onclick="closeRestoreModal()">Cancel</button><button type="button" class="primary" id="restore-submit">Restore backup</button></div></form></section>`); document.body.classList.add('modal-open'); bindRestoreKeyboard($('#restore-modal')); const mode = $('#restore-mode'); const fields = $('#restore-new-fields'); const warning = $('#restore-warning'); const update = () => { const renamed = mode.value === 'new'; fields.classList.toggle('hidden', !renamed); warning.innerHTML = renamed ? '<b>Check the name carefully</b><br>If the new database name already exists, restoring can overwrite it. Choose a new name or explicitly confirm the overwrite.' : '<b>Destructive action</b><br>This can overwrite the latest data in the destination database(s). Confirm that you have a recent backup and selected the correct destination.'; }; mode.onchange = update; update(); $('#restore-submit').onclick = async () => { const submit = $('#restore-submit'); const newName = $('#restore-database-name').value.trim(); if (mode.value === 'new' && !/^[A-Za-z0-9_]{1,64}$/.test(newName)) return toast('Enter a valid new database name', true); if (!$('#restore-confirm').checked) return toast('Confirm the restore warning before continuing', true); const request={connectionId: $('#restore-connection').value,mode:mode.value,databaseName:newName,overwriteConfirmed:true}; const destination=state.connections.find(item=>item.id===request.connectionId); if(!await appDialog({title:'Confirm production restore',message:`Restore ${run.filename||run.id} on ${destination?.name||request.connectionId} (${destination?.host||'destination'}). Mode: ${request.mode==='new'?'database '+newName:'original database names'}. Existing destination data may be overwritten. This is separate from the isolated rehearsal.`,confirmText:'Restore destination data',cancelText:'Cancel',danger:true}))return; if(guidedRestoreUi.generation!==restoreGeneration||!submit.isConnected)return; submit.disabled = true; try { const result = await api(`/api/runs/${encodeURIComponent(id)}/restore`, { method: 'POST', body: JSON.stringify(request) }); if(guidedRestoreUi.generation===restoreGeneration)closeRestoreModal(); toast(result.message || `Restore completed on ${result.destination}`); } catch (e) { toast(e.message, true); if(submit.isConnected)submit.disabled = false; } }; }
-function renderRuns() { collectionControls('runs', 'runs-controls', 'Search schedule, filename, or error', true); const section = $('#view-runs'); const header = section.querySelector('thead tr'); if (header && !header.querySelector('[data-verification]')) header.insertAdjacentHTML('beforeend', '<th data-verification>Verification</th><th>Action</th>'); $('#runs-table').innerHTML = state.pageData.runs.map(r => `<tr><td><b>${esc(r.jobName)}${r.connectionName ? ` · ${esc(r.connectionName)}` : ""}</b><br><small>${esc(r.filename || r.errorMessage || '—')}</small><small>${esc(r.storageTargetName || "")} · ${esc(r.databaseScope || "scope unknown")} · ${esc(r.backupLayout || "layout unknown")}</small></td><td><span class="status ${esc(r.status)}">${esc(r.status)}</span></td><td>${fmtDate(r.startedAt)}</td><td>${fmtBytes(r.sizeBytes)}</td><td class="checksum">${r.sha256 ? esc(r.sha256.slice(0, 16)) + '…' : '—'}</td><td>${r.verificationStatus === 'passed' ? '<span class="verified">Archive verified</span>' : esc(r.verificationStatus || '—')}</td><td>${r.status === 'success' ? `<a class="small-button" href="/api/runs/${encodeURIComponent(r.id)}/download" download>Download</a><button class="small-button" onclick="showVerificationReport('${r.id}')">Report</button>${state.role === 'admin' ? `<button class="small-button" onclick="openRestoreModal('${r.id}')">Restore</button>` : ''}` : r.status === 'failed' && state.role === 'admin' ? `<button class="small-button" onclick="retryRun('${r.id}')">Retry</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">No backup runs match this search.</td></tr>'; renderCollectionPagination('runs', 'runs-pagination'); }
-let processModalPreviousFocus = null;
+function closeRestoreModal() { closeGuidedRestoreState(); const modal = $('#restore-modal'); if (modal) modal.remove(); releaseDialog(modal); }
+function restorePreflightRequestKey(request) { return JSON.stringify([request.connectionId, request.mode, request.mode === 'new' ? request.databaseName || '' : '']); }
+function renderRestorePreflight(report) {
+  if (!report || !Array.isArray(report.checks)) return '<p class="callout" role="alert">The preflight returned no result. Run it again.</p>';
+  const labels = { pass: 'Pass', warn: 'Warning', fail: 'Failed' };
+  const count = value => value === null || value === undefined ? '—' : esc(String(value));
+  const size = value => value === null || value === undefined ? '—' : Number(value) === 0 ? '0 B' : esc(fmtBytes(Number(value)));
+  const checks = report.checks.map(check => `<li class="restore-preflight-${esc(check.status)}"><b>${esc(labels[check.status] || check.status)}</b> ${esc(check.message)}</li>`).join('');
+  const targets = (Array.isArray(report.targets) ? report.targets : []).map(target => `<tr><td>${esc(target.database)}</td><td>${target.exists ? 'Exists' : 'Does not exist'}</td><td>${target.exists ? size(target.sizeBytes) : '—'}</td><td>${count(target.tables)}</td><td>${count(target.views)}</td><td>${count(target.routines)}</td><td>${count(target.triggers)}</td><td>${count(target.events)}</td></tr>`).join('');
+  const objects = Object.entries(report.objects || {}).map(([database, names]) => { const list = Array.isArray(names) ? names : []; return `<li><b>${esc(database)}</b>: ${esc(list.slice(0, 50).join(', ') || 'none recorded')}${list.length > 50 ? ` and ${list.length - 50} more` : ''}</li>`; }).join('');
+  const artifact = report.artifact || {}; const freeSpace = report.freeSpace || {}; const safetyDump = report.safetyDump || {};
+  return `<h4>Restore preflight ${report.passed ? 'passed' : 'failed'}</h4>`
+    + `<ul class="restore-preflight-checks">${checks}</ul>`
+    + (targets ? `<div class="table-wrap"><table><caption>Destination databases</caption><thead><tr><th scope="col">Database</th><th scope="col">State</th><th scope="col">Size</th><th scope="col">Tables</th><th scope="col">Views</th><th scope="col">Routines</th><th scope="col">Triggers</th><th scope="col">Events</th></tr></thead><tbody>${targets}</tbody></table></div>` : '')
+    + `<dl><dt>Artifact checksum</dt><dd>${artifact.checksum === 'recorded' ? `SHA-256 recorded (${esc(String(artifact.sha256 || '').slice(0, 16))}…); compared with the downloaded artifact before any change` : 'No SHA-256 recorded'}</dd>`
+    + `<dt>Archive check at backup time</dt><dd>${esc(artifact.verificationStatus ? archiveCheckLabel(artifact.verificationStatus) : '—')}${artifact.verificationMessage ? ` · ${esc(artifact.verificationMessage)}` : ''}</dd>`
+    + `<dt>Local free space (DATA_DIR)</dt><dd>${freeSpace.localBytes === null || freeSpace.localBytes === undefined ? 'Not measurable' : `${size(freeSpace.localBytes)} free; at least ${size(freeSpace.requiredLocalBytes)} needed`}</dd>`
+    + '<dt>Destination free space</dt><dd>Not measurable over a database connection; check it on the database server</dd>'
+    + `<dt>Safety dump</dt><dd>${safetyDump.required ? `${esc((safetyDump.databases || []).join(', '))} will be dumped and verified before the overwrite starts, and kept under ${esc(safetyDump.directory || 'DATA_DIR/safety-dumps')} (newest ${count(safetyDump.keep)} kept)` : 'Not needed: no existing database is overwritten'}</dd></dl>`
+    + (objects ? `<details><summary>Objects recorded in the backup</summary><ul>${objects}</ul></details>` : '');
+}
+function openAdvancedRestoreModal(id) {
+  const run = state.pageData.runs.find(item => item.id === id); if (!run) return toast('Backup run is no longer available', true);
+  const restoreGeneration = guidedRestoreUi.generation; const canRename = run.databaseScope === 'selected' && Array.isArray(run.databases) && run.databases.length === 1; const targetNames = (Array.isArray(run.databases) ? run.databases : []).join(', '); const root = $('#modal-root');
+  const connectionOptions = state.connections.map(connection => `<option value="${esc(connection.id)}" ${connection.id === run.databaseConnectionId ? 'selected' : ''}>${esc(connection.name)} · ${esc(connection.host)}:${esc(connection.port)}</option>`).join('');
+  root.insertAdjacentHTML('beforeend', `<section id="restore-modal" class="form-panel" role="dialog" aria-modal="true" aria-labelledby="advanced-restore-title"><form class="form-shell" data-no-submit><button type="button" class="modal-close" aria-label="Close restore dialog" data-action="closeRestoreModal">×</button><h3 id="advanced-restore-title">Advanced database restore</h3><p class="hint">Choose the destination server and whether the backup should replace its original database names or be restored under a new name. Run the preflight before restoring.</p><div class="form-grid"><div class="field full"><label for="restore-connection">Destination database connection</label><select id="restore-connection">${connectionOptions}</select></div><div class="field full"><label for="restore-mode">Restore mode</label><select id="restore-mode"><option value="new" ${canRename ? 'selected' : 'disabled'}>Restore as a new database name${canRename ? '' : ' — only available for one-database backups'}</option><option value="overwrite"${canRename ? '' : ' selected'}>Restore original database names (overwrites data)</option></select></div><div id="restore-new-fields" class="field full hidden"><label for="restore-database-name">New database name</label><input id="restore-database-name" placeholder="example_restored" pattern="[A-Za-z0-9_]{1,64}" /><small class="hint">Letters, numbers, and underscores only. The name must not exist yet on the destination.</small></div><div id="restore-overwrite-fields" class="field full hidden"><label for="restore-confirm-name">Type ${esc(targetNames)} to confirm the overwrite</label><input id="restore-confirm-name" autocomplete="off" spellcheck="false" placeholder="${esc(targetNames)}" /><small class="hint">Overwrite is refused on the source connection this backup was taken from. An existing database is dumped and verified before it is overwritten.</small></div><div id="restore-warning" class="callout dependency-warning full"></div><div id="restore-preflight" class="restore-preflight full" aria-live="polite"><p class="hint">Run the preflight to check the destination. Restore stays disabled until the preflight passes for the selected destination and mode.</p></div></div><div class="form-actions"><button type="button" class="secondary" data-action="closeRestoreModal">Cancel</button><button type="button" class="secondary" id="restore-preflight-run">Run preflight</button><button type="button" class="primary" id="restore-submit" disabled>Restore backup</button></div></form></section>`);
+  openDialog($('#restore-modal'), { onDismiss: closeRestoreModal, initialFocus: '.modal-close' });
+  const mode = $('#restore-mode'); const fields = $('#restore-new-fields'); const overwriteFields = $('#restore-overwrite-fields'); const warning = $('#restore-warning'); const preflightArea = $('#restore-preflight'); const preflightButton = $('#restore-preflight-run');
+  let passedKey = ''; let preflightRequest = 0;
+  const currentRequest = () => mode.value === 'new' ? { connectionId: $('#restore-connection').value, mode: 'new', databaseName: $('#restore-database-name').value.trim() } : { connectionId: $('#restore-connection').value, mode: mode.value };
+  const invalidate = () => { if (!passedKey && !preflightRequest) return; passedKey = ''; preflightRequest += 1; $('#restore-submit').disabled = true; preflightArea.innerHTML = '<p class="hint">The destination or mode changed. Run the preflight again.</p>'; };
+  const update = () => { const renamed = mode.value === 'new'; fields.classList.toggle('hidden', !renamed); overwriteFields.classList.toggle('hidden', renamed); warning.innerHTML = renamed ? '<b>Restores into a new database</b><br>VaultBack creates the new database and refuses the restore if the name already exists. If the restore fails, the database it created is dropped.' : '<b>Destructive action</b><br>This overwrites the latest data in the destination database(s). VaultBack first stores a verified safety dump of each existing database under DATA_DIR and does not start the overwrite if that dump fails. Confirm that you selected the correct destination.'; };
+  mode.onchange = () => { update(); invalidate(); }; $('#restore-connection').onchange = invalidate; $('#restore-database-name').oninput = invalidate; update();
+  preflightButton.onclick = async () => {
+    const request = currentRequest();
+    if (request.mode === 'new' && !/^[A-Za-z0-9_]{1,64}$/.test(request.databaseName)) return toast('Enter a valid new database name before running the preflight', true);
+    if (request.mode !== 'new' && request.mode !== 'overwrite') return toast('Choose a restore mode', true);
+    const key = restorePreflightRequestKey(request); const token = ++preflightRequest; const submit = $('#restore-submit');
+    passedKey = ''; submit.disabled = true; preflightButton.disabled = true; preflightArea.innerHTML = '<p class="hint">Checking the destination…</p>';
+    try {
+      const report = await api(`/api/runs/${encodeURIComponent(id)}/restore/preflight`, { method: 'POST', body: JSON.stringify(request) });
+      if (guidedRestoreUi.generation !== restoreGeneration || token !== preflightRequest) return;
+      preflightArea.innerHTML = renderRestorePreflight(report);
+      passedKey = report && report.passed === true ? key : '';
+      submit.disabled = !passedKey;
+    } catch (e) { if (guidedRestoreUi.generation === restoreGeneration && token === preflightRequest) preflightArea.innerHTML = `<p class="callout" role="alert">The preflight could not run: ${esc(e.message)}</p>`; }
+    finally { if (preflightButton.isConnected) preflightButton.disabled = false; }
+  };
+  $('#restore-submit').onclick = async () => {
+    const submit = $('#restore-submit'); const connectionId = $('#restore-connection').value; let request;
+    if (mode.value === 'new') { const newName = $('#restore-database-name').value.trim(); if (!/^[A-Za-z0-9_]{1,64}$/.test(newName)) return toast('Enter a valid new database name', true); request = { connectionId, mode: 'new', databaseName: newName }; }
+    else if (mode.value === 'overwrite') { const typed = $('#restore-confirm-name').value.split(',').map(name => name.trim()).filter(Boolean).join(', '); if (!targetNames || typed !== targetNames) return toast(`Type ${targetNames || 'the target database name'} to confirm the overwrite`, true); const sourceConnection = state.connections.find(item => item.id === run.databaseConnectionId); const chosen = state.connections.find(item => item.id === connectionId); if (connectionId === run.databaseConnectionId || (sourceConnection && chosen && String(sourceConnection.host).toLowerCase() === String(chosen.host).toLowerCase() && Number(sourceConnection.port) === Number(chosen.port))) return toast('Overwrite of the source database is refused. Restore as a new database name or choose another destination.', true); request = { connectionId, mode: 'overwrite', confirmDatabaseName: typed }; }
+    else return toast('Choose a restore mode', true);
+    if (!passedKey || passedKey !== restorePreflightRequestKey(request)) { submit.disabled = true; return toast('Run the preflight for this destination and mode, and let it pass, before restoring', true); }
+    const destination = state.connections.find(item => item.id === request.connectionId);
+    if (!await appDialog({ title: 'Confirm production restore', message: `Restore ${run.filename || run.id} on ${destination?.name || request.connectionId} (${destination?.host || 'destination'}). Mode: ${request.mode === 'new' ? 'new database ' + request.databaseName : 'overwrite ' + targetNames}. ${request.mode === 'new' ? 'No existing database is changed.' : 'Existing destination data will be overwritten after a verified safety dump is stored.'} This is separate from the isolated rehearsal.`, confirmText: request.mode === 'new' ? 'Restore as new database' : 'Overwrite destination data', cancelText: 'Cancel', danger: request.mode !== 'new' })) return;
+    if (guidedRestoreUi.generation !== restoreGeneration || !submit.isConnected) return;
+    submit.disabled = true;
+    try { const result = await api(`/api/runs/${encodeURIComponent(id)}/restore`, { method: 'POST', body: JSON.stringify(request) }); if (guidedRestoreUi.generation === restoreGeneration) closeRestoreModal(); toast(result.message || `Restore completed on ${result.destination}${result.safetyDump ? `. Safety dump stored at ${result.safetyDump.path}` : ''}`); }
+    catch (e) { toast(e.message, true); if (submit.isConnected) submit.disabled = false; }
+  };
+}
+function archiveCheckLabel(status) { return status === 'passed' ? 'Archive verified' : status === 'header-readable' ? 'Unverified · Header readable' : status === 'expired' ? 'Expired' : 'Unverified'; }
+function renderRuns() { collectionControls('runs', 'runs-controls', 'Search schedule, filename, or error', true); const section = $('#view-runs'); const header = section.querySelector('thead tr'); if (header && !header.querySelector('[data-verification]')) header.insertAdjacentHTML('beforeend', '<th data-verification>Verification</th><th>Action</th>'); $('#runs-table').innerHTML = state.pageData.runs.map(r => `<tr><td><b>${esc(r.jobName)}${r.connectionName ? ` · ${esc(r.connectionName)}` : ""}</b><br><small>${esc(r.filename || r.errorMessage || '—')}</small><small>${esc(r.storageTargetName || "")} · ${esc(r.databaseScope || "scope unknown")} · ${esc(r.backupLayout || "layout unknown")}</small></td><td><span class="status ${esc(r.status)}">${esc(r.status)}</span></td><td>${fmtDate(r.startedAt)}</td><td>${fmtBytes(r.sizeBytes)}</td><td class="checksum">${r.sha256 ? esc(r.sha256.slice(0, 16)) + '…' : '—'}</td><td>${r.verificationStatus === 'passed' ? '<span class="verified">Archive verified</span>' : r.status === 'success' ? esc(archiveCheckLabel(r.verificationStatus)) : esc(r.verificationStatus || '—')}</td><td>${r.status === 'success' ? `${state.role !== 'viewer' ? `<a class="small-button" href="/api/runs/${encodeURIComponent(r.id)}/download" download>Download</a>` : ''}<button class="small-button" data-action="showVerificationReport" data-arg="${esc(r.id)}">Report</button>${state.role === 'admin' ? `<button class="small-button" data-action="openRestoreModal" data-arg="${esc(r.id)}">Restore</button>` : ''}` : r.status === 'failed' && state.role === 'admin' ? `<button class="small-button" data-action="retryRun" data-arg="${esc(r.id)}">Retry</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">No backup runs match this search.</td></tr>'; renderCollectionPagination('runs', 'runs-pagination'); }
 
 function processStatusText(item) {
   return item.status === 'running' ? 'Running' : String(item.status || 'Unknown').replace(/^./, value => value.toUpperCase());
@@ -1346,7 +1635,7 @@ function processCardMarkup(item) {
   const active = item.status === 'running';
   const logs = (item.logs || []).slice(-24);
   const id = String(item.id || 'unknown');
-  return `<article class="process-card ${esc(item.status || 'unknown')}" data-process-id="${esc(id)}"><div class="process-card-head"><div><span class="process-state ${active ? 'running' : esc(item.status || 'unknown')}"><span class="process-state-dot"></span>${esc(processStatusText(item))}</span><h3>${esc(item.jobName || 'Backup process')}</h3><small>Process ${esc(id.slice(0, 8))} · Started ${esc(fmtDate(item.startedAt))}</small></div><strong class="process-stage">${esc(processStageLabels[item.stage] || item.stage || 'Processing')}</strong></div><div class="process-meta"><span>Duration <b>${processDuration(item)}</b></span><span>Updated <b>${esc(fmtDate(item.updatedAt))}</b></span></div><div class="process-log" aria-live="polite">${logs.length ? logs.map(log => `<div>${esc(log)}</div>`).join('') : '<div class="process-log-empty">Waiting for process output…</div>'}</div></article>`;
+  return `<article class="process-card ${esc(item.status || 'unknown')}" data-process-id="${esc(id)}"><div class="process-card-head"><div><span class="process-state ${active ? 'running' : esc(item.status || 'unknown')}"><span class="process-state-dot"></span>${esc(processStatusText(item))}</span><h3>${esc(item.jobName || 'Backup process')}</h3><small>Process ${esc(id.slice(0, 8))} · Started ${esc(fmtDate(item.startedAt))}</small></div><strong class="process-stage">${esc(processStageLabels[item.stage] || item.stage || 'Processing')}</strong></div><div class="process-meta"><span>Duration <b>${processDuration(item)}</b></span><span>Updated <b>${esc(fmtDate(item.updatedAt))}</b></span></div><div class="process-log" aria-live="polite">${logs.length ? logs.map(log => `<div>${esc(log)}</div>`).join('') : `<div class="process-log-empty">${item.logsHidden ? 'Process output is visible to administrators only.' : 'Waiting for process output…'}</div>`}</div></article>`;
 }
 
 function renderProcessList(element) {
@@ -1396,13 +1685,11 @@ function openProcessModal() {
   const root = $('#process-modal-root');
   if (!root) return;
   $('#process-indicator-wrap')?.classList.remove('process-popover-closed');
-  processModalPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : $('#process-indicator');
   renderProcesses();
   root.classList.remove('hidden');
   root.setAttribute('aria-hidden', 'false');
-  document.body.classList.add('process-modal-open');
   $('#process-indicator')?.setAttribute('aria-expanded', 'true');
-  $('#process-modal-close')?.focus();
+  openDialog($('#process-modal'), { backdrop: root, bodyClass: 'process-modal-open', onDismiss: closeProcessModal, initialFocus: '#process-modal-close', returnFocus: '#process-indicator' });
 }
 
 function closeProcessModal() {
@@ -1410,17 +1697,9 @@ function closeProcessModal() {
   if (!root || root.classList.contains('hidden')) return;
   root.classList.add('hidden');
   root.setAttribute('aria-hidden', 'true');
-  document.body.classList.remove('process-modal-open');
   $('#process-indicator')?.setAttribute('aria-expanded', 'false');
   $('#process-indicator-wrap')?.classList.add('process-popover-closed');
-  if (processModalPreviousFocus instanceof HTMLElement) processModalPreviousFocus.focus();
-  processModalPreviousFocus = null;
-}
-
-function processModalFocusable() {
-  const modal = $('#process-modal');
-  if (!modal) return [];
-  return [...modal.querySelectorAll('button, a, input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter(element => !element.disabled && element.getClientRects().length > 0);
+  releaseDialog($('#process-modal'));
 }
 
 async function loadLiveProcesses() {
@@ -1431,12 +1710,7 @@ async function loadLiveProcesses() {
     renderProcesses();
     renderProcessIndicator();
     renderOverviewOperations();
-    const active = state.processes.filter(item => item.status === 'running').length;
-    const live = $('#process-live-status');
-    const modalLive = $('#process-modal-status');
-    const status = active ? `${active} active · live updates` : 'Live updates';
-    if (live) live.innerHTML = `<span class="live-dot"></span> ${status}`;
-    if (modalLive) modalLive.innerHTML = `<span class="live-dot"></span>${status}`;
+    renderLiveStatus();
   } catch (error) {
     renderProcessIndicator();
     renderOverviewOperations();
@@ -1465,20 +1739,7 @@ function initializeProcessIndicator() {
   }));
   $('#process-indicator')?.addEventListener('click', openProcessModal);
   $('#process-modal-close')?.addEventListener('click', closeProcessModal);
-  $('#process-modal-root')?.addEventListener('click', event => { if (event.target === event.currentTarget) closeProcessModal(); });
   $('#process-popover-open')?.addEventListener('click', openProcessModal);
-  document.addEventListener('keydown', event => {
-    const root = $('#process-modal-root');
-    if (!root || root.classList.contains('hidden')) return;
-    if (event.key === 'Escape') { event.preventDefault(); closeProcessModal(); return; }
-    if (event.key !== 'Tab') return;
-    const focusable = processModalFocusable();
-    if (!focusable.length) return;
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-  });
 }
 
 function renderUpdateIndicator() {
@@ -1528,26 +1789,27 @@ function renderRecovery() {
   const policyHost = $('#recovery-policy');
   if (policyHost) policyHost.innerHTML = (data.policy?.items || []).length ? data.policy.items.map(item => { const meta = item.metadata || {}; const databases = Array.isArray(meta.databases) ? meta.databases.join(', ') : ''; return `<article class="recovery-policy-item risk-${esc(item.risk)}"><div><b>${esc(item.jobName)}${item.connectionName ? ` · ${esc(item.connectionName)}` : ''}</b><small>${esc(item.storageName || 'No storage target')} · ${item.latestBackupAt ? `Last success ${esc(fmtDate(item.latestBackupAt))}` : 'No successful backup yet'}</small>${meta.runId ? `<small>Run ${esc(meta.runId)} · ${esc(meta.databaseScope || 'scope unknown')} · ${esc(meta.backupLayout || 'layout unknown')} · ${esc(meta.compression || 'compression unknown')}${meta.backupEncryption ? ` · ${esc(meta.backupEncryption)}` : ''}</small>${databases ? `<small>Databases: ${esc(databases)}</small>` : ''}` : ''}</div><span class="tag">${esc(item.risk)}</span><div class="recovery-findings">${item.findings.length ? item.findings.map(finding => `<div><b>${esc(finding.title)}</b><span>${esc(finding.detail)}</span></div>`).join('') : '<span class="success-text">No policy findings</span>'}</div></article>`; }).join('') : '<div class="empty">No schedules are configured yet.</div>';
   const pitrHost = $('#recovery-pitr');
-  if (pitrHost) pitrHost.innerHTML = pitr.length ? pitr.map(item => { const latestRehearsal = (data.pitr?.rehearsals || []).find(run => run.connectionId === item.connectionId); const adminActions = state.role === 'admin' && ['mysql', 'mariadb'].includes(item.engine) ? `<div class="recovery-item-actions"><button type="button" class="small-button" onclick="openPitrConfigurationModal('${esc(item.connectionId)}')">${item.enabled ? 'Configure scheduled capture' : 'Enable scheduled capture'}</button><button type="button" class="small-button" onclick="openPitrCaptureModal('${esc(item.connectionId)}','${esc(item.name)}')">Manual capture</button>${item.status === 'ready' && item.baselineRunId ? `<button type="button" class="small-button" onclick="openPitrRehearsalModal('${esc(item.connectionId)}')">Run PITR rehearsal</button>` : ''}</div>` : ''; const rehearsal = latestRehearsal ? `<small>Latest rehearsal: ${esc(latestRehearsal.status)} · ${esc(latestRehearsal.stage || '')}${latestRehearsal.progress < 100 ? ` · ${Number(latestRehearsal.progress)}%` : ''}</small>${latestRehearsal.errorMessage ? `<small class="danger-text">${esc(latestRehearsal.errorMessage)}</small>` : ''}` : ''; return `<article class="recovery-pitr-item"><div class="recovery-item-heading"><div><b>${esc(item.name)}</b><small>${esc(item.engine || '')} · ${Number(item.artifactCount || 0)} captured artifact(s)${item.baseJobName ? ` · Baseline: ${esc(item.baseJobName)}` : ''}</small></div><span class="tag ${item.status === 'ready' ? 'tag-success' : item.status === 'gap' || item.status === 'error' ? 'tag-danger' : ''}">${esc(item.status || 'unknown')}</span></div><p>${esc(item.message || 'Not checked')}</p>${item.latestLog ? `<small>Binlog range: ${esc(item.earliestLog || '—')} → ${esc(item.latestLog)}</small>` : ''}${item.lastCaptureAt ? `<small>Last capture: ${esc(fmtDate(item.lastCaptureAt))}</small>` : ''}${item.baselineCoordinateAt ? `<small>Baseline coordinate: ${esc(item.baselineLogFile || '')} · ${esc(fmtDate(item.baselineCoordinateAt))}</small>` : ''}${rehearsal}${adminActions}</article>`; }).join('') : '<div class="empty">Add a database connection to inspect point-in-time recovery.</div>';
+  if (pitrHost) pitrHost.innerHTML = pitr.length ? pitr.map(item => { const latestRehearsal = (data.pitr?.rehearsals || []).find(run => run.connectionId === item.connectionId); const adminActions = state.role === 'admin' && ['mysql', 'mariadb'].includes(item.engine) ? `<div class="recovery-item-actions"><button type="button" class="small-button" data-action="openPitrConfigurationModal" data-arg="${esc(item.connectionId)}">${item.enabled ? 'Configure scheduled capture' : 'Enable scheduled capture'}</button><button type="button" class="small-button" data-action="openPitrCaptureModal" data-arg="${esc(item.connectionId)}" data-arg2="${esc(item.name)}">Manual capture</button>${item.status === 'ready' && item.baselineRunId ? `<button type="button" class="small-button" data-action="openPitrRehearsalModal" data-arg="${esc(item.connectionId)}">Run PITR rehearsal</button>` : ''}</div>` : ''; const rehearsal = latestRehearsal ? `<small>Latest rehearsal: ${esc(latestRehearsal.status)} · ${esc(latestRehearsal.stage || '')}${latestRehearsal.progress < 100 ? ` · ${Number(latestRehearsal.progress)}%` : ''}</small>${latestRehearsal.errorMessage ? `<small class="danger-text">${esc(latestRehearsal.errorMessage)}</small>` : ''}` : ''; return `<article class="recovery-pitr-item"><div class="recovery-item-heading"><div><b>${esc(item.name)}</b><small>${esc(item.engine || '')} · ${Number(item.artifactCount || 0)} captured artifact(s)${item.baseJobName ? ` · Baseline: ${esc(item.baseJobName)}` : ''}</small></div><span class="tag ${item.status === 'ready' ? 'tag-success' : item.status === 'gap' || item.status === 'error' ? 'tag-danger' : ''}">${esc(item.status || 'unknown')}</span></div><p>${esc(item.message || 'Not checked')}</p>${item.latestLog ? `<small>Binlog range: ${esc(item.earliestLog || '—')} → ${esc(item.latestLog)}</small>` : ''}${item.lastCaptureAt ? `<small>Last capture: ${esc(fmtDate(item.lastCaptureAt))}</small>` : ''}${item.baselineCoordinateAt ? `<small>Baseline coordinate: ${esc(item.baselineLogFile || '')} · ${esc(fmtDate(item.baselineCoordinateAt))}</small>` : ''}${rehearsal}${adminActions}</article>`; }).join('') : '<div class="empty">Add a database connection to inspect point-in-time recovery.</div>';
   const planHost = $('#recovery-plans');
-  if (planHost) planHost.innerHTML = plans.length ? plans.map(plan => `<article class="recovery-plan-item"><div class="recovery-item-heading"><div><b>${esc(plan.name)}</b><small>${esc(plan.jobName)} → ${esc(plan.destinationName)} · ${esc(plan.cronExpression)} ${esc(plan.timezone)}</small></div><span class="tag ${plan.lastStatus === 'passed' ? 'tag-success' : plan.lastStatus === 'failed' ? 'tag-danger' : ''}">${esc(plan.lastStatus || 'not tested')}</span></div><p>${esc(plan.lastMessage || 'No restore evidence has been recorded yet.')}</p><div class="recovery-item-actions"><button type="button" class="small-button" onclick="runRecoveryTest('${esc(plan.id)}')">Run test</button><button type="button" class="small-button danger-text" onclick="deleteRecoveryPlan('${esc(plan.id)}')">Delete</button></div></article>`).join('') : '<div class="empty">No restore plans yet. Add one to prove a backup can be recovered.</div>';
+  if (planHost) planHost.innerHTML = plans.length ? plans.map(plan => `<article class="recovery-plan-item"><div class="recovery-item-heading"><div><b>${esc(plan.name)}</b><small>${esc(plan.jobName)} → ${esc(plan.destinationName)} · ${esc(plan.cronExpression)} ${esc(plan.timezone)}</small></div><span class="tag ${plan.lastStatus === 'passed' ? 'tag-success' : plan.lastStatus === 'failed' ? 'tag-danger' : ''}">${esc(plan.lastStatus || 'not tested')}</span></div><p>${esc(plan.lastMessage || 'No restore evidence has been recorded yet.')}</p><div class="recovery-item-actions"><button type="button" class="small-button" data-action="runRecoveryTest" data-arg="${esc(plan.id)}">Run test</button><button type="button" class="small-button danger-text" data-action="deleteRecoveryPlan" data-arg="${esc(plan.id)}">Delete</button></div></article>`).join('') : '<div class="empty">No restore plans yet. Add one to prove a backup can be recovered.</div>';
   const testHost = $('#recovery-tests');
   if (testHost) testHost.innerHTML = tests.length ? tests.slice(0, 20).map(test => `<article class="recovery-test-item"><div><b>${esc(test.planName || 'Recovery test')}</b><small>${esc(test.filename || 'Backup artifact unavailable')} · ${esc(fmtDate(test.startedAt))}</small></div><span class="tag ${test.status === 'passed' ? 'tag-success' : test.status === 'failed' ? 'tag-danger' : ''}">${esc(test.status)}</span><div><small>RPO ${recoveryDuration(test.rpoSeconds)} · RTO ${recoveryDuration(test.rtoSeconds)}</small>${test.errorMessage ? `<p class="danger-text">${esc(test.errorMessage)}</p>` : ''}</div></article>`).join('') : '<div class="empty">No recovery-test evidence yet.</div>';
   const runbookHost = $('#recovery-runbooks');
   if (runbookHost) runbookHost.innerHTML = (data.runbooks || []).map(book => `<details class="recovery-runbook"><summary><b>${esc(book.title)}</b></summary><ol>${(book.steps || []).map(step => `<li>${esc(step)}</li>`).join('')}</ol></details>`).join('');
   const fleetHost = $('#recovery-fleet-list');
-  if (fleetHost) fleetHost.innerHTML = (data.fleet || []).length ? data.fleet.map(server => `<article class="recovery-fleet-item"><div><b>${esc(server.name)}</b><small>${esc(server.installationId)} · ${esc(server.lastSeenAt ? fmtDate(server.lastSeenAt) : 'Never seen')}</small></div><span class="tag ${server.status === 'active' ? 'tag-success' : 'tag-danger'}">${esc(server.status)}</span>${server.status === 'active' ? `<button type="button" class="small-button danger-text" onclick="revokeFleetServer('${esc(server.id)}')">Revoke</button>` : ''}</article>`).join('') : '<div class="empty">No installations enrolled.</div>';
+  if (fleetHost) fleetHost.innerHTML = (data.fleet || []).length ? data.fleet.map(server => `<article class="recovery-fleet-item"><div><b>${esc(server.name)}</b><small>${esc(server.installationId)} · ${esc(server.lastSeenAt ? fmtDate(server.lastSeenAt) : 'Never seen')}</small></div><span class="tag ${server.status === 'active' ? 'tag-success' : 'tag-danger'}">${esc(server.status)}</span>${server.status === 'active' ? `<button type="button" class="small-button danger-text" data-action="revokeFleetServer" data-arg="${esc(server.id)}">Revoke</button>` : ''}</article>`).join('') : '<div class="empty">No installations enrolled.</div>';
   const recoveryConnectionsHost = $('#recovery-connections-list');
-  if (recoveryConnectionsHost) recoveryConnectionsHost.innerHTML = state.role === 'admin' && state.recoveryConnections.length ? state.recoveryConnections.map(connection => `<article class="recovery-connection-item"><div><b>${esc(connection.name)}</b><small>${esc(connection.engine)} · ${esc(connection.host)}:${esc(connection.port)} · ${esc(connection.username)}${connection.ssl ? ' · TLS' : ''}</small></div><div class="recovery-item-actions"><button type="button" class="small-button" onclick="openRecoveryConnectionModal('${esc(connection.id)}')">Edit</button><button type="button" class="small-button danger-text" onclick="deleteRecoveryConnection('${esc(connection.id)}')">Delete</button></div></article>`).join('') : '<div class="empty">Add a dedicated database server to run isolated restore tests. It will stay hidden from Databases and Schedules.</div>';
+  if (recoveryConnectionsHost) recoveryConnectionsHost.innerHTML = state.role === 'admin' && state.recoveryConnections.length ? state.recoveryConnections.map(connection => `<article class="recovery-connection-item"><div><b>${esc(connection.name)}</b><small>${esc(connection.engine)} · ${esc(connection.host)}:${esc(connection.port)} · ${esc(connection.username)}${connection.ssl ? ' · TLS' : ''}</small></div><div class="recovery-item-actions"><button type="button" class="small-button" data-action="openRecoveryConnectionModal" data-arg="${esc(connection.id)}">Edit</button><button type="button" class="small-button danger-text" data-action="deleteRecoveryConnection" data-arg="${esc(connection.id)}">Delete</button></div></article>`).join('') : '<div class="empty">Add a dedicated database server to run isolated restore tests. It will stay hidden from Databases and Schedules.</div>';
 }
-function closeRecoveryModal() { $('#recovery-plan-modal')?.remove(); document.body.classList.remove('modal-open'); }
-function closeRecoveryConnectionModal() { $('#recovery-connection-modal')?.remove(); document.body.classList.remove('modal-open'); }
+function closeRecoveryModal() { const modal = $('#recovery-plan-modal'); modal?.remove(); releaseDialog(modal); }
+function closeRecoveryConnectionModal() { const modal = $('#recovery-connection-modal'); modal?.remove(); releaseDialog(modal); }
 function openRecoveryConnectionModal(id = '') {
   if (state.role !== 'admin') return toast('Only administrators can manage recovery servers', true);
+  if ($('#recovery-connection-modal')) return;
   const existing = state.recoveryConnections.find(connection => connection.id === id) || {};
   const root = $('#modal-root'); if (!root) return;
-  root.insertAdjacentHTML('beforeend', `<section id="recovery-connection-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="recovery-connection-modal-title"><form class="form-shell" onsubmit="return false"><button type="button" class="modal-close" aria-label="Close recovery server dialog" onclick="closeRecoveryConnectionModal()">×</button><span class="kicker">ISOLATED DESTINATION</span><h3 id="recovery-connection-modal-title">${id ? 'Edit recovery test server' : 'Add recovery test server'}</h3><p class="hint">Use a separate database host for restore rehearsals. VaultBack encrypts this password and never returns it to the browser.</p><div class="form-grid"><div class="field full"><label for="recovery-connection-name">Display name</label><input id="recovery-connection-name" value="${esc(existing.name || '')}" placeholder="Disaster recovery MySQL" autocomplete="off" /></div><div class="field"><label for="recovery-connection-engine">Engine</label><select id="recovery-connection-engine"><option value="mysql" ${existing.engine === 'mysql' || !existing.engine ? 'selected' : ''}>MySQL</option><option value="mariadb" ${existing.engine === 'mariadb' ? 'selected' : ''}>MariaDB</option></select></div><div class="field"><label for="recovery-connection-host">Host</label><input id="recovery-connection-host" value="${esc(existing.host || '')}" placeholder="10.0.20.15" autocomplete="off" /></div><div class="field"><label for="recovery-connection-port">Port</label><input id="recovery-connection-port" type="number" min="1" max="65535" value="${esc(existing.port || 3306)}" /></div><div class="field"><label for="recovery-connection-username">Username</label><input id="recovery-connection-username" value="${esc(existing.username || '')}" autocomplete="username" /></div><div class="field full"><label for="recovery-connection-password">Password <span class="optional">Optional</span></label><input id="recovery-connection-password" type="password" autocomplete="new-password" placeholder="${id ? 'Leave blank to keep current password' : 'Leave blank for passwordless login'}" /></div><div class="field full"><label class="checkbox-label"><input id="recovery-connection-ssl" type="checkbox" ${existing.ssl ? 'checked' : ''} /> Use TLS</label></div></div><div id="recovery-connection-status" class="callout hidden" aria-live="polite"></div><div class="form-actions"><button type="button" class="secondary" onclick="closeRecoveryConnectionModal()">Cancel</button><button type="button" class="secondary" id="test-recovery-connection">Test connection</button><button type="button" class="primary" id="save-recovery-connection">Save server</button></div></form></section>`);
-  document.body.classList.add('modal-open');
+  root.insertAdjacentHTML('beforeend', `<section id="recovery-connection-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="recovery-connection-modal-title"><form class="form-shell" data-no-submit><button type="button" class="modal-close" aria-label="Close recovery server dialog" data-action="dismissDialog">×</button><span class="kicker">ISOLATED DESTINATION</span><h3 id="recovery-connection-modal-title">${id ? 'Edit recovery test server' : 'Add recovery test server'}</h3><p class="hint">Use a separate database host for restore rehearsals. VaultBack encrypts this password and never returns it to the browser.</p><div class="form-grid"><div class="field full"><label for="recovery-connection-name">Display name</label><input id="recovery-connection-name" value="${esc(existing.name || '')}" placeholder="Disaster recovery MySQL" autocomplete="off" /></div><div class="field"><label for="recovery-connection-engine">Engine</label><select id="recovery-connection-engine"><option value="mysql" ${existing.engine === 'mysql' || !existing.engine ? 'selected' : ''}>MySQL</option><option value="mariadb" ${existing.engine === 'mariadb' ? 'selected' : ''}>MariaDB</option></select></div><div class="field"><label for="recovery-connection-host">Host</label><input id="recovery-connection-host" value="${esc(existing.host || '')}" placeholder="10.0.20.15" autocomplete="off" /></div><div class="field"><label for="recovery-connection-port">Port</label><input id="recovery-connection-port" type="number" min="1" max="65535" value="${esc(existing.port || 3306)}" /></div><div class="field"><label for="recovery-connection-username">Username</label><input id="recovery-connection-username" value="${esc(existing.username || '')}" autocomplete="username" /></div><div class="field full"><label for="recovery-connection-password">Password <span class="optional">Optional</span></label><input id="recovery-connection-password" type="password" autocomplete="new-password" placeholder="${id ? 'Leave blank to keep current password' : 'Leave blank for passwordless login'}" /></div><div class="field full"><label class="checkbox-label"><input id="recovery-connection-ssl" type="checkbox" ${existing.ssl ? 'checked' : ''} /> Use TLS</label></div></div><div id="recovery-connection-status" class="callout hidden" aria-live="polite"></div><div class="form-actions"><button type="button" class="secondary" data-action="dismissDialog">Cancel</button><button type="button" class="secondary" id="test-recovery-connection">Test connection</button><button type="button" class="primary" id="save-recovery-connection">Save server</button></div></form></section>`);
+  openDialog($('#recovery-connection-modal'), { onDismiss: closeRecoveryConnectionModal, guardUnsaved: true });
   const formBody = () => ({ id: id || undefined, name: $('#recovery-connection-name').value.trim(), engine: $('#recovery-connection-engine').value, host: $('#recovery-connection-host').value.trim(), port: Number($('#recovery-connection-port').value || 3306), username: $('#recovery-connection-username').value.trim(), password: $('#recovery-connection-password').value, ssl: $('#recovery-connection-ssl').checked });
   const showStatus = (message, danger = false) => { const status = $('#recovery-connection-status'); if (status) { status.textContent = message; status.classList.remove('hidden'); status.classList.toggle('danger-callout', danger); } };
   $('#test-recovery-connection').onclick = async () => { try { await withButtonBusy($('#test-recovery-connection'), async () => { const result = await api('/api/recovery/connections/test', { method: 'POST', body: JSON.stringify(formBody()) }); if (!result.ok) throw new Error(result.message || 'Database connection failed'); showStatus(result.message || 'Database connection successful'); toast('Recovery server connection successful'); }, 'Testing…'); } catch (error) { showStatus(error.message, true); toast(error.message, true); } };
@@ -1557,17 +1819,23 @@ async function deleteRecoveryConnection(id) { if (!await appDialog({ title: 'Del
 function openRecoveryPlanModal() {
   if (state.role !== 'admin') return toast('Only administrators can create recovery plans', true);
   const root = $('#modal-root'); if (!root) return;
+  if (!state.jobs.length) {
+    // A restore test plan rehearses a schedule's latest backup, so say so before showing an empty form.
+    root.insertAdjacentHTML('beforeend', `<section id="recovery-plan-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="recovery-plan-modal-title" aria-describedby="recovery-plan-prerequisite"><div class="form-shell"><button type="button" class="modal-close" aria-label="Close recovery plan dialog" data-action="closeRecoveryModal">×</button><span class="kicker">RESTORE REHEARSAL</span><h3 id="recovery-plan-modal-title">Create a backup schedule first</h3><p class="callout" id="recovery-plan-prerequisite">A restore test plan rehearses the latest successful backup of a backup schedule. There are no backup schedules yet, so there is nothing to test.</p><div class="form-actions"><button type="button" class="secondary" data-action="closeRecoveryModal">Close</button><button type="button" class="primary" data-action="closeRecoveryModalAndView" data-arg="jobs">Open Schedules</button></div></div></section>`);
+    openDialog($('#recovery-plan-modal'), { onDismiss: closeRecoveryModal, initialFocus: '[data-action="closeRecoveryModalAndView"]' });
+    return;
+  }
   const jobs = state.jobs.map(job => `<option value="${esc(job.id)}">${esc(job.name)}</option>`).join('');
   if (!state.recoveryConnections.length) return toast('Add a dedicated recovery server before creating a restore test', true);
   const connections = state.recoveryConnections.map(connection => `<option value="${esc(connection.id)}">${esc(connection.name)} · ${esc(connection.host)}</option>`).join('');
-  root.insertAdjacentHTML('beforeend', `<section id="recovery-plan-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="recovery-plan-modal-title"><form class="form-shell" onsubmit="return false"><button type="button" class="modal-close" aria-label="Close recovery plan dialog" onclick="closeRecoveryModal()">×</button><span class="kicker">RESTORE REHEARSAL</span><h3 id="recovery-plan-modal-title">Add restore test plan</h3><p class="hint">VaultBack will use the latest successful backup, restore it into a generated disposable database, verify it, and remove that database.</p><div class="form-grid"><div class="field full"><label for="recovery-plan-name">Plan name</label><input id="recovery-plan-name" placeholder="Weekly production restore test" /></div><div class="field"><label for="recovery-plan-job">Backup schedule</label><select id="recovery-plan-job">${jobs}</select></div><div class="field"><label for="recovery-plan-connection">Recovery test server</label><select id="recovery-plan-connection">${connections}</select></div><div class="field"><label for="recovery-plan-cron">Test schedule</label><input id="recovery-plan-cron" value="0 4 * * 0" /></div><div class="field"><label for="recovery-plan-timezone">Timezone</label><input id="recovery-plan-timezone" value="UTC" /></div><div class="field full"><label for="recovery-plan-prefix">Temporary database prefix</label><input id="recovery-plan-prefix" value="vaultback_recovery_test" maxlength="40" /></div></div><div class="form-actions"><button type="button" class="secondary" onclick="closeRecoveryModal()">Cancel</button><button type="button" class="primary" id="save-recovery-plan">Save plan</button></div></form></section>`);
-  document.body.classList.add('modal-open');
+  root.insertAdjacentHTML('beforeend', `<section id="recovery-plan-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="recovery-plan-modal-title"><form class="form-shell" data-no-submit><button type="button" class="modal-close" aria-label="Close recovery plan dialog" data-action="dismissDialog">×</button><span class="kicker">RESTORE REHEARSAL</span><h3 id="recovery-plan-modal-title">Add restore test plan</h3><p class="hint">VaultBack will use the latest successful backup, restore it into a generated disposable database, verify it, and remove that database.</p><div class="form-grid"><div class="field full"><label for="recovery-plan-name">Plan name</label><input id="recovery-plan-name" placeholder="Weekly production restore test" /></div><div class="field"><label for="recovery-plan-job">Backup schedule</label><select id="recovery-plan-job">${jobs}</select></div><div class="field"><label for="recovery-plan-connection">Recovery test server</label><select id="recovery-plan-connection">${connections}</select></div><div class="field"><label for="recovery-plan-cron">Test schedule</label><input id="recovery-plan-cron" value="0 4 * * 0" /></div><div class="field"><label for="recovery-plan-timezone">Timezone</label><input id="recovery-plan-timezone" value="UTC" /></div><div class="field full"><label for="recovery-plan-prefix">Temporary database prefix</label><input id="recovery-plan-prefix" value="vaultback_recovery_test" maxlength="40" /></div></div><div class="form-actions"><button type="button" class="secondary" data-action="dismissDialog">Cancel</button><button type="button" class="primary" id="save-recovery-plan">Save plan</button></div></form></section>`);
+  openDialog($('#recovery-plan-modal'), { onDismiss: closeRecoveryModal, guardUnsaved: true });
   $('#save-recovery-plan').onclick = async () => { const button = $('#save-recovery-plan'); try { await withButtonBusy(button, async () => { await api('/api/recovery/plans', { method: 'POST', body: JSON.stringify({ name: $('#recovery-plan-name').value.trim(), jobId: $('#recovery-plan-job').value, recoveryConnectionId: $('#recovery-plan-connection').value, cronExpression: $('#recovery-plan-cron').value.trim(), timezone: $('#recovery-plan-timezone').value.trim(), testDatabasePrefix: $('#recovery-plan-prefix').value.trim(), enabled: true }) }); closeRecoveryModal(); await loadRecovery(); toast('Recovery plan saved'); }, 'Saving…'); } catch (error) { toast(error.message, true); } };
 }
-async function runRecoveryTest(id) { const button = document.querySelector(`button[onclick="runRecoveryTest('${id}')"]`); try { await withButtonBusy(button, () => api(`/api/recovery/plans/${encodeURIComponent(id)}/run`, { method: 'POST' }), 'Testing…'); toast('Recovery test completed; evidence updated'); await loadRecovery(); } catch (error) { toast(error.message, true); await loadRecovery(); } }
-function closePitrCaptureModal() { $('#pitr-capture-modal')?.remove(); document.body.classList.remove('modal-open'); }
-function openPitrCaptureModal(connectionId, connectionName) { const targets = state.storage.filter(target => ['local', 'ftp', 'webdav', 'google-drive', 'onedrive', 's3'].includes(target.type)); if (!targets.length) return toast('Add a storage target before capturing binary logs', true); const root = $('#modal-root'); root.insertAdjacentHTML('beforeend', `<section id="pitr-capture-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="pitr-capture-modal-title"><form class="form-shell" onsubmit="return false"><button type="button" class="modal-close" aria-label="Close PITR capture dialog" onclick="closePitrCaptureModal()">×</button><span class="kicker">PITR CAPTURE</span><h3 id="pitr-capture-modal-title">Capture binary logs</h3><p class="hint">Capture the currently available raw binlog files for <b>${esc(connectionName)}</b>. This uploads evidence only; it does not restore or apply logs.</p><div class="field full"><label for="pitr-storage-target">Storage target</label><select id="pitr-storage-target">${targets.map(target => `<option value="${esc(target.id)}">${esc(target.name)} · ${esc(target.type)}${target.type === 's3' && target.config?.objectLockRequired ? ' · Object Lock' : ''}</option>`).join('')}</select></div><div class="callout">Use an S3 Object Lock target for tamper-resistant retention. Other providers can store the files, but VaultBack cannot claim provider-enforced immutability for them.</div><div class="form-actions"><button type="button" class="secondary" onclick="closePitrCaptureModal()">Cancel</button><button type="button" class="primary" id="capture-pitr">Capture and upload</button></div></form></section>`); document.body.classList.add('modal-open'); $('#capture-pitr').onclick = async () => { try { await withButtonBusy($('#capture-pitr'), () => api('/api/recovery/pitr/capture', { method: 'POST', body: JSON.stringify({ connectionId, storageTargetId: $('#pitr-storage-target').value }) }), 'Capturing…'); closePitrCaptureModal(); toast('Raw binary logs captured and uploaded'); await loadRecovery(); } catch (error) { toast(error.message, true); } }; }
-function closePitrConfigurationModal() { $('#pitr-config-modal')?.remove(); document.body.classList.remove('modal-open'); }
+async function runRecoveryTest(id, button = null) { try { await withButtonBusy(button, () => api(`/api/recovery/plans/${encodeURIComponent(id)}/run`, { method: 'POST' }), 'Testing…'); toast('Recovery test completed; evidence updated'); await loadRecovery(); } catch (error) { toast(error.message, true); await loadRecovery(); } }
+function closePitrCaptureModal() { const modal = $('#pitr-capture-modal'); modal?.remove(); releaseDialog(modal); }
+function openPitrCaptureModal(connectionId, connectionName) { const targets = state.storage.filter(target => ['local', 'ftp', 'webdav', 'google-drive', 'onedrive', 's3'].includes(target.type)); if (!targets.length) return toast('Add a storage target before capturing binary logs', true); const root = $('#modal-root'); root.insertAdjacentHTML('beforeend', `<section id="pitr-capture-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="pitr-capture-modal-title"><form class="form-shell" data-no-submit><button type="button" class="modal-close" aria-label="Close PITR capture dialog" data-action="dismissDialog">×</button><span class="kicker">PITR CAPTURE</span><h3 id="pitr-capture-modal-title">Capture binary logs</h3><p class="hint">Capture the currently available raw binlog files for <b>${esc(connectionName)}</b>. This uploads evidence only; it does not restore or apply logs.</p><div class="field full"><label for="pitr-storage-target">Storage target</label><select id="pitr-storage-target">${targets.map(target => `<option value="${esc(target.id)}">${esc(target.name)} · ${esc(target.type)}${target.type === 's3' && target.config?.objectLockRequired ? ' · Object Lock' : ''}</option>`).join('')}</select></div><div class="callout">Use an S3 Object Lock target for tamper-resistant retention. Other providers can store the files, but VaultBack cannot claim provider-enforced immutability for them.</div><div class="form-actions"><button type="button" class="secondary" data-action="dismissDialog">Cancel</button><button type="button" class="primary" id="capture-pitr">Capture and upload</button></div></form></section>`); openDialog($('#pitr-capture-modal'), { onDismiss: closePitrCaptureModal, guardUnsaved: true }); $('#capture-pitr').onclick = async () => { try { await withButtonBusy($('#capture-pitr'), () => api('/api/recovery/pitr/capture', { method: 'POST', body: JSON.stringify({ connectionId, storageTargetId: $('#pitr-storage-target').value }) }), 'Capturing…'); closePitrCaptureModal(); toast('Raw binary logs captured and uploaded'); await loadRecovery(); } catch (error) { toast(error.message, true); } }; }
+function closePitrConfigurationModal() { const modal = $('#pitr-config-modal'); modal?.remove(); releaseDialog(modal); }
 function openPitrConfigurationModal(connectionId) {
   const item = (state.recovery?.pitr?.items || []).find(source => source.connectionId === connectionId);
   const jobs = state.jobs.filter(job => (job.databaseConnectionIds || [job.databaseConnectionId]).includes(connectionId) && job.databaseScope === 'all' && job.backupLayout === 'single' && job.backupObjects?.views !== false && job.backupObjects?.routines !== false && job.backupObjects?.triggers !== false && job.backupObjects?.events !== false);
@@ -1575,8 +1843,8 @@ function openPitrConfigurationModal(connectionId) {
   if (!item) return toast('PITR source is no longer available', true);
   if (!jobs.length) return toast('Create an enabled all-database, single-layout backup schedule with all database objects before configuring PITR', true);
   if (!targets.length) return toast('Add a storage target before configuring PITR', true);
-  $('#modal-root').insertAdjacentHTML('beforeend', `<section id="pitr-config-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="pitr-config-title"><form class="form-shell" onsubmit="return false"><button type="button" class="modal-close" aria-label="Close PITR configuration" onclick="closePitrConfigurationModal()">×</button><span class="kicker">SCHEDULED PITR</span><h3 id="pitr-config-title">Configure ${esc(item.name)}</h3><p class="hint">PITR starts after a new successful full user-database baseline records its engine-specific binlog coordinate. Binary logging alone does not prove a usable recovery chain.</p><div class="field full"><label for="pitr-backup-job">Baseline schedule</label><select id="pitr-backup-job">${jobs.map(job => `<option value="${esc(job.id)}" ${job.id === item.baseJobId ? 'selected' : ''}>${esc(job.name)}</option>`).join('')}</select></div><div class="field full"><label for="pitr-config-storage">Binlog storage target</label><select id="pitr-config-storage">${targets.map(target => `<option value="${esc(target.id)}" ${target.id === item.storageTargetId ? 'selected' : ''}>${esc(target.name)} · ${esc(target.type)}</option>`).join('')}</select></div><div class="field"><label for="pitr-capture-interval">Capture every (minutes)</label><input id="pitr-capture-interval" type="number" min="1" max="1440" value="${Number(item.captureIntervalMinutes || 15)}" required /></div><label class="toggle-row"><input id="pitr-capture-enabled" type="checkbox" ${item.enabled ? 'checked' : ''} /><span>Enable scheduled capture</span></label><div class="callout">Keep the capture interval shorter than source binlog retention. VaultBack retains captured logs without automatic pruning so a retained baseline is not silently detached from its logs; storage use will grow until an administrator removes old artifacts.</div><div class="form-actions"><button type="button" class="secondary" onclick="closePitrConfigurationModal()">Cancel</button><button type="button" class="primary" id="save-pitr-config">Save configuration</button></div></form></section>`);
-  document.body.classList.add('modal-open');
+  $('#modal-root').insertAdjacentHTML('beforeend', `<section id="pitr-config-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="pitr-config-title"><form class="form-shell" data-no-submit><button type="button" class="modal-close" aria-label="Close PITR configuration" data-action="dismissDialog">×</button><span class="kicker">SCHEDULED PITR</span><h3 id="pitr-config-title">Configure ${esc(item.name)}</h3><p class="hint">PITR starts after a new successful full user-database baseline records its engine-specific binlog coordinate. Binary logging alone does not prove a usable recovery chain.</p><div class="field full"><label for="pitr-backup-job">Baseline schedule</label><select id="pitr-backup-job">${jobs.map(job => `<option value="${esc(job.id)}" ${job.id === item.baseJobId ? 'selected' : ''}>${esc(job.name)}</option>`).join('')}</select></div><div class="field full"><label for="pitr-config-storage">Binlog storage target</label><select id="pitr-config-storage">${targets.map(target => `<option value="${esc(target.id)}" ${target.id === item.storageTargetId ? 'selected' : ''}>${esc(target.name)} · ${esc(target.type)}</option>`).join('')}</select></div><div class="field"><label for="pitr-capture-interval">Capture every (minutes)</label><input id="pitr-capture-interval" type="number" min="1" max="1440" value="${Number(item.captureIntervalMinutes || 15)}" required /></div><label class="toggle-row"><input id="pitr-capture-enabled" type="checkbox" ${item.enabled ? 'checked' : ''} /><span>Enable scheduled capture</span></label><div class="callout">Keep the capture interval shorter than source binlog retention. VaultBack retains captured logs without automatic pruning so a retained baseline is not silently detached from its logs; storage use will grow until an administrator removes old artifacts.</div><div class="form-actions"><button type="button" class="secondary" data-action="dismissDialog">Cancel</button><button type="button" class="primary" id="save-pitr-config">Save configuration</button></div></form></section>`);
+  openDialog($('#pitr-config-modal'), { onDismiss: closePitrConfigurationModal, guardUnsaved: true });
   $('#pitr-capture-enabled').checked = item.enabled !== false;
   $('#save-pitr-config').onclick = async () => {
     const interval = Number($('#pitr-capture-interval').value);
@@ -1584,7 +1852,7 @@ function openPitrConfigurationModal(connectionId) {
     try { await withButtonBusy($('#save-pitr-config'), () => api('/api/recovery/pitr/config', { method: 'POST', body: JSON.stringify({ connectionId, backupJobId: $('#pitr-backup-job').value, storageTargetId: $('#pitr-config-storage').value, captureIntervalMinutes: interval, enabled: $('#pitr-capture-enabled').checked }) }), 'Saving…'); closePitrConfigurationModal(); toast('Scheduled PITR configuration saved'); await loadRecovery(); } catch (error) { toast(error.message, true); }
   };
 }
-function closePitrRehearsalModal() { $('#pitr-rehearsal-modal')?.remove(); document.body.classList.remove('modal-open'); }
+function closePitrRehearsalModal() { const modal = $('#pitr-rehearsal-modal'); modal?.remove(); releaseDialog(modal); }
 function utcToLocalInput(value) { const date = new Date(value); if (!Number.isFinite(date.getTime())) return ''; return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
 function openPitrRehearsalModal(connectionId) {
   const item = (state.recovery?.pitr?.items || []).find(source => source.connectionId === connectionId);
@@ -1594,8 +1862,8 @@ function openPitrRehearsalModal(connectionId) {
   const minTime = utcToLocalInput(item.baselineCoordinateAt);
   const maxTime = utcToLocalInput(item.lastContinuousAt);
   const defaultTime = maxTime || utcToLocalInput(new Date().toISOString());
-  $('#modal-root').insertAdjacentHTML('beforeend', `<section id="pitr-rehearsal-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="pitr-rehearsal-title"><form class="form-shell" onsubmit="return false"><button type="button" class="modal-close" aria-label="Close PITR rehearsal" onclick="closePitrRehearsalModal()">×</button><span class="kicker">POINT-IN-TIME RESTORE</span><h3 id="pitr-rehearsal-title">Rehearse ${esc(item.name)}</h3><p class="hint">The selected baseline is ${esc(item.baselineLogFile || '')}. Replay runs only into randomly named scratch databases on the dedicated recovery server, then verifies and removes them.</p><div class="field full"><label for="pitr-recovery-connection">Recovery-only connection</label><select id="pitr-recovery-connection">${destinations.map(connection => `<option value="${esc(connection.id)}">${esc(connection.name)} · ${esc(connection.host)}</option>`).join('')}</select></div><div class="field full"><label for="pitr-target-time">Recovery time (your local time)</label><input id="pitr-target-time" type="datetime-local" min="${esc(minTime)}" max="${esc(maxTime)}" value="${esc(defaultTime)}" required /></div><div class="callout">Available range: ${esc(fmtDate(item.baselineCoordinateAt))} to ${esc(fmtDate(item.lastContinuousAt))} (your local time). Explicitly qualified SQL that cannot be safely mapped is rejected; a successful capability check alone is not a recovery guarantee.</div><div class="form-actions"><button type="button" class="secondary" onclick="closePitrRehearsalModal()">Cancel</button><button type="button" class="primary" id="start-pitr-rehearsal">Start rehearsal</button></div></form></section>`);
-  document.body.classList.add('modal-open');
+  $('#modal-root').insertAdjacentHTML('beforeend', `<section id="pitr-rehearsal-modal" class="form-panel recovery-modal" role="dialog" aria-modal="true" aria-labelledby="pitr-rehearsal-title"><form class="form-shell" data-no-submit><button type="button" class="modal-close" aria-label="Close PITR rehearsal" data-action="closePitrRehearsalModal">×</button><span class="kicker">POINT-IN-TIME RESTORE</span><h3 id="pitr-rehearsal-title">Rehearse ${esc(item.name)}</h3><p class="hint">The selected baseline is ${esc(item.baselineLogFile || '')}. Replay runs only into randomly named scratch databases on the dedicated recovery server, then verifies and removes them.</p><div class="field full"><label for="pitr-recovery-connection">Recovery-only connection</label><select id="pitr-recovery-connection">${destinations.map(connection => `<option value="${esc(connection.id)}">${esc(connection.name)} · ${esc(connection.host)}</option>`).join('')}</select></div><div class="field full"><label for="pitr-target-time">Recovery time (your local time)</label><input id="pitr-target-time" type="datetime-local" min="${esc(minTime)}" max="${esc(maxTime)}" value="${esc(defaultTime)}" required /></div><div class="callout">Available range: ${esc(fmtDate(item.baselineCoordinateAt))} to ${esc(fmtDate(item.lastContinuousAt))} (your local time). Explicitly qualified SQL that cannot be safely mapped is rejected; a successful capability check alone is not a recovery guarantee.</div><div class="form-actions"><button type="button" class="secondary" data-action="closePitrRehearsalModal">Cancel</button><button type="button" class="primary" id="start-pitr-rehearsal">Start rehearsal</button></div></form></section>`);
+  openDialog($('#pitr-rehearsal-modal'), { onDismiss: closePitrRehearsalModal });
   $('#start-pitr-rehearsal').onclick = async () => {
     const localValue = $('#pitr-target-time').value;
     const targetDate = new Date(localValue);
@@ -1635,11 +1903,6 @@ async function loadAll() {
 initializeProcessIndicator();
 initializeUpdateIndicator();
 
-// The effective Settings renderer is defined later in this legacy bundle, so
-// bind the user modal controls after all renderer definitions have loaded.
-if ($('#new-user')) $('#new-user').onclick = openUserModal;
-if ($('#cancel-user')) $('#cancel-user').onclick = closeUserModal;
-if ($('#save-user')) $('#save-user').onclick = saveUser;
 if ($('#logout')) $('#logout').onclick = async () => {
   const confirmed = await appDialog({
     title: 'Sign out of VaultBack?',
@@ -1681,7 +1944,7 @@ function ensureEscalationPanel() {
   const panel = document.createElement('div');
   panel.id = 'notification-escalation-panel';
   panel.className = 'panel admin-only-setting';
-  panel.innerHTML = '<div class="panel-head"><div><span class="kicker">ALERT POLICY</span><h3>Escalation events</h3></div></div><p class="hint">Choose which retry, stale-backup, and storage-health events should be delivered with your configured notification provider.</p><div class="settings-checks"><label class="hidden"><input id="notify-retry" type="checkbox" /> Legacy retry preference</label><label><input id="notify-recovered" type="checkbox" /> Recovered backups</label><label><input id="notify-missed" type="checkbox" /> Missed starts</label><label><input id="notify-long-running" type="checkbox" /> Long-running backups</label><label><input id="notify-stale" type="checkbox" /> Stale backups</label><label><input id="notify-storage" type="checkbox" /> Storage failures</label></div>';
+  panel.innerHTML = '<div class="panel-head"><div><span class="kicker">ALERT POLICY</span><h3>Escalation events</h3></div></div><p class="hint">Choose which recovery, missed-start, long-running, stale-backup and storage-health events are delivered through the configured notification provider.</p><div class="settings-checks"><label><input id="notify-recovered" type="checkbox" /> Recovered backups</label><label><input id="notify-missed" type="checkbox" /> Missed starts</label><label><input id="notify-long-running" type="checkbox" /> Long-running backups</label><label><input id="notify-stale" type="checkbox" /> Stale backups</label><label><input id="notify-storage" type="checkbox" /> Storage failures</label></div>';
   settingsView.insertBefore(panel, settingsView.querySelector('.admin-panel'));
 }
 
@@ -1691,8 +1954,12 @@ function ensureAuditPanel() {
   const panel = document.createElement('div');
   panel.id = 'audit-panel';
   panel.className = 'panel admin-only-setting';
-  panel.innerHTML = '<div class="panel-head audit-panel-head"><div><span class="kicker">ACCOUNTABILITY</span><h3>Audit log</h3></div><div class="audit-panel-actions"><span id="audit-count-badge" class="tag">Loading</span><button type="button" class="secondary" id="refresh-audit">Refresh</button></div></div><p class="hint">A chronological record of administrative actions. Passwords, tokens, and encrypted secret values are never stored here.</p><div class="audit-summary"><div class="audit-summary-item"><span>Events recorded</span><strong id="audit-total">—</strong></div><div class="audit-summary-item"><span>Visible on this page</span><strong id="audit-visible">—</strong></div><div class="audit-summary-item audit-summary-note"><span>Retention</span><strong>Latest events</strong></div></div><div id="audit-list" class="audit-list" role="list" aria-live="polite"><div class="empty">Loading audit events…</div></div><div id="audit-pagination"></div>';
+  panel.innerHTML = '<div class="panel-head audit-panel-head"><div><span class="kicker">ACCOUNTABILITY</span><h3>Audit log</h3></div><div class="audit-panel-actions"><span id="audit-count-badge" class="tag">Loading</span><button type="button" class="secondary" id="refresh-audit">Refresh</button></div></div><p class="hint">A chronological record of sign-ins, changes, restores, deletions and downloads, with actor, IP address and outcome. Passwords, tokens, and encrypted secret values are never stored here. Each event is linked to the previous one with an HMAC, so the server can show whether the log was changed.</p><div id="audit-integrity" class="callout audit-integrity" role="status">Checking the audit chain…</div><div class="audit-summary"><div class="audit-summary-item"><span>Events recorded</span><strong id="audit-total">—</strong></div><div class="audit-summary-item"><span>Visible on this page</span><strong id="audit-visible">—</strong></div><div class="audit-summary-item audit-summary-note"><span>Retention</span><strong>Never pruned</strong></div></div><form id="audit-export-form" class="audit-export" novalidate><div class="field"><label for="audit-export-from">From</label><input id="audit-export-from" type="date" /></div><div class="field"><label for="audit-export-to">To</label><input id="audit-export-to" type="date" /></div><div class="form-actions"><button type="button" class="secondary" data-audit-export="csv">Export CSV</button><button type="button" class="secondary" data-audit-export="json">Export JSON</button></div></form><div id="audit-list" class="audit-list" role="list" aria-live="polite"><div class="empty">Loading audit events…</div></div><div id="audit-pagination"></div>';
   panel.querySelector('#refresh-audit')?.addEventListener('click', () => { auditLoaded = false; void loadAudit(); });
+  panel.querySelector('#audit-export-form')?.addEventListener('click', event => {
+    const button = event.target instanceof Element ? event.target.closest('[data-audit-export]') : null;
+    if (button) void exportAudit(button.dataset.auditExport, button);
+  });
   settingsView.appendChild(panel);
 }
 
@@ -1706,14 +1973,15 @@ function auditTone(action) {
 function auditMetadataMarkup(metadata) {
   const entries = metadata && typeof metadata === 'object' ? Object.entries(metadata) : [];
   if (!entries.length) return '<span class="audit-no-details">No additional details</span>';
-  const visible = entries.slice(0, 6).map(([key, value]) => {
-    let display = '';
-    try { display = typeof value === 'string' ? value : JSON.stringify(value); } catch { display = String(value); }
-    display = String(display ?? '—');
-    return `<div><dt>${esc(key)}</dt><dd title="${esc(display)}">${esc(display)}</dd></div>`;
-  }).join('');
-  const remaining = entries.length > 6 ? `<span class="audit-more-details">+${entries.length - 6} more field${entries.length - 6 === 1 ? '' : 's'}</span>` : '';
-  return `<dl class="audit-details">${visible}</dl>${remaining}`;
+  const display = value => { let text = ''; try { text = typeof value === 'string' ? value : JSON.stringify(value); } catch { text = String(value); } return String(text ?? '—'); };
+  const field = ([key, value]) => `<div><dt>${esc(key)}</dt><dd title="${esc(display(value))}">${esc(display(value))}</dd></div>`;
+  const visible = entries.slice(0, 6).map(field).join('');
+  // Every field stays reachable: extra fields and long values open in full, wrapped, inside the disclosure.
+  const truncated = entries.slice(0, 6).some(([, value]) => display(value).length > 48);
+  const extra = entries.length - 6;
+  const label = extra > 0 ? `+${extra} more field${extra === 1 ? '' : 's'}` : 'Show full values';
+  const more = extra > 0 || truncated ? `<details class="audit-more-details"><summary>${esc(label)}</summary><dl class="audit-details audit-details-full">${entries.map(field).join('')}</dl></details>` : '';
+  return `<dl class="audit-details">${visible}</dl>${more}`;
 }
 
 function auditEventMarkup(item) {
@@ -1721,11 +1989,15 @@ function auditEventMarkup(item) {
   const glyph = tone === 'danger' ? '!' : tone === 'positive' ? '✓' : '•';
   const actor = item.username || 'system';
   const timestamp = item.createdAt || '';
-  return `<article class="audit-row ${tone}" role="listitem"><div class="audit-event-marker" aria-hidden="true">${glyph}</div><div class="audit-row-body"><div class="audit-row-header"><div class="audit-action-wrap"><b>${esc(item.action || 'Administrative event')}</b><span class="audit-kind">Administrative activity</span></div><time datetime="${esc(timestamp)}">${esc(fmtDate(timestamp))}</time></div><div class="audit-actor"><span>Actor</span><b>${esc(actor)}</b></div><div class="audit-metadata">${auditMetadataMarkup(item.metadata || {})}</div></div></article>`;
+  const failed = item.outcome === 'failure';
+  const kind = item.sequence ? `Event #${item.sequence}` : 'Before the chain started';
+  const facts = `${item.ip ? `<span>IP</span><b>${esc(item.ip)}</b>` : ''}${item.outcome ? `<span>Outcome</span><b class="audit-outcome${failed ? ' failed' : ''}">${failed ? 'Failed' : 'Succeeded'}</b>` : ''}`;
+  return `<article class="audit-row ${failed ? 'danger' : tone}" role="listitem"><div class="audit-event-marker" aria-hidden="true">${failed ? '!' : glyph}</div><div class="audit-row-body"><div class="audit-row-header"><div class="audit-action-wrap"><b>${esc(item.action || 'Administrative event')}</b><span class="audit-kind">${esc(kind)}</span></div><time datetime="${esc(timestamp)}">${esc(fmtDate(timestamp))}</time></div><div class="audit-actor"><span>Actor</span><b>${esc(actor)}</b>${facts}</div><div class="audit-metadata">${auditMetadataMarkup(item.metadata || {})}</div></div></article>`;
 }
 
 async function loadAudit() {
   let errorMessage = '';
+  void loadAuditIntegrity();
   try { state.audit = await api(`/api/settings/audit?page=${state.audit.page}&pageSize=${state.audit.pageSize}`); auditLoaded = true; }
   catch (error) {
     auditLoaded = false;
@@ -1750,7 +2022,33 @@ async function loadAudit() {
   if (badge) badge.textContent = `${total} event${total === 1 ? '' : 's'}`;
   list.innerHTML = state.audit.items.map(auditEventMarkup).join('') || '<div class="empty audit-empty">No audit events yet.</div>';
   const pagination = $('#audit-pagination');
-  if (pagination) pagination.innerHTML = `<div class="pagination"><span>${state.audit.total} total</span><div><button class="small-button" ${state.audit.page <= 1 ? 'disabled' : ''} onclick="changeAuditPage(-1)">Previous</button><b>Page ${state.audit.page} of ${state.audit.pageCount}</b><button class="small-button" ${state.audit.page >= state.audit.pageCount ? 'disabled' : ''} onclick="changeAuditPage(1)">Next</button></div></div>`;
+  if (pagination) pagination.innerHTML = `<div class="pagination"><span>${state.audit.total} total</span><div><button class="small-button" ${state.audit.page <= 1 ? 'disabled' : ''} data-action="changeAuditPage" data-arg="-1">Previous</button><b>Page ${state.audit.page} of ${state.audit.pageCount}</b><button class="small-button" ${state.audit.page >= state.audit.pageCount ? 'disabled' : ''} data-action="changeAuditPage" data-arg="1">Next</button></div></div>`;
+}
+async function loadAuditIntegrity() {
+  const box = $('#audit-integrity');
+  if (!box) return;
+  let report = null; let failure = '';
+  try { report = await api('/api/settings/audit/verify'); } catch (error) { failure = String(error?.message || 'Request failed'); }
+  const summary = failure ? { tone: 'neutral', label: 'Integrity unavailable', detail: `Could not verify the audit chain: ${failure}` } : window.auditIntegritySummary(report);
+  box.className = `callout audit-integrity ${summary.tone}`;
+  box.setAttribute('role', summary.tone === 'danger' ? 'alert' : 'status');
+  box.innerHTML = `<b>${esc(summary.label)}</b> ${esc(summary.detail)}${report?.checkedAt ? ` <span class="audit-integrity-time">Checked ${esc(fmtDate(report.checkedAt))}</span>` : ''}`;
+}
+
+async function exportAudit(format, button) {
+  const from = $('#audit-export-from')?.value || ''; const to = $('#audit-export-to')?.value || '';
+  if (from && to && from > to) { toast('The From date must not be after the To date', true); return; }
+  try {
+    await withButtonBusy(button, async () => {
+      const response = await fetch(window.auditExportUrl(format, from, to), { headers: { Accept: format === 'csv' ? 'text/csv' : 'application/json' } });
+      if (!response.ok) { let message = 'Audit export failed'; try { const data = await response.json(); message = data.message || message; } catch {} throw new Error(message); }
+      const blob = await response.blob();
+      const name = (response.headers.get('content-disposition') || '').match(/filename="([^"]+)"/)?.[1] || `vaultback-audit.${format === 'csv' ? 'csv' : 'json'}`;
+      const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      toast(`Audit log exported as ${format === 'csv' ? 'CSV' : 'JSON'}`);
+      auditLoaded = false; void loadAudit();
+    }, 'Exporting…');
+  } catch (error) { toast(error.message, true); }
 }
 async function reconcileBackupArtifacts() {
   const confirmed = await appDialog({ title: 'Check historical backups?', message: 'VaultBack will check each historical successful backup in its configured storage. Missing files will be marked expired. No backup files will be deleted.', confirmText: 'Start check', cancelText: 'Cancel' });
@@ -1790,15 +2088,14 @@ var vaultbackBaseRenderSettings = function() {
     notificationForm?.addEventListener('input', () => { notificationForm.dataset.dirty = '1'; });
     notificationForm?.addEventListener('change', () => { notificationForm.dataset.dirty = '1'; });
     $('#notification-provider').addEventListener('change', updateNotificationFields);
+    $('#notification-smtp-security')?.addEventListener('change', updateNotificationFields);
+    $('#test-notification').onclick = () => void sendTestNotification();
     $('#runtime-environment')?.addEventListener('change', event => { event.currentTarget.dataset.dirty = '1'; });
     $('#save-notifications').onclick = saveNotifications;
     $('#save-environment').onclick = () => void saveEnvironment(false);
     $('#apply-environment').onclick = () => void saveEnvironment(true);
     $('#export-config').onclick = () => void withButtonBusy($('#export-config'), exportSafeConfig, 'Exporting…');
   }
-  $('#new-user').onclick = () => openUserModal();
-  $('#cancel-user').onclick = closeUserModal;
-  $('#save-user').onclick = saveUser;
   collectionControls('users', 'users-controls', 'Search username or role');
   renderCollectionPagination('users', 'users-pagination');
   bindMigrationControls();
@@ -1823,10 +2120,34 @@ var vaultbackBaseRenderSettings = function() {
   if (!document.body.dataset.artifactReconcileBound) { document.body.dataset.artifactReconcileBound = '1'; $('#reconcile-artifacts')?.addEventListener('click', () => void reconcileBackupArtifacts()); }
 };
 
+function isUserLocked(user) {
+  return Boolean(user.lockedUntil && Date.parse(user.lockedUntil) > Date.now());
+}
+
 function userManagementActions(user) {
-  if (user.isPrimary) return `<span class="user-protected">Primary administrator</span>${state.isPrimary ? '<button class="small-button danger" onclick="forceLogoutEveryone()">Force logout everyone</button>' : ''}`;
+  const unlock = isUserLocked(user) ? `<button class="small-button" data-action="unlockUser" data-arg="${esc(encodeURIComponent(user.id))}">Unlock</button>` : '';
+  // Only the primary administrator may clear another user's two-factor authentication (server-enforced as well).
+  const resetMfa = state.isPrimary && user.id !== state.userId && user.mfaEnabled ? `<button class="small-button danger" type="button" data-reset-mfa="${esc(user.id)}">Reset 2FA</button>` : '';
+  return unlock + resetMfa + userRoleActions(user);
+}
+
+async function resetUserMfa(id, button) {
+  const user = state.users.find(item => item.id === id);
+  if (!user) return;
+  const confirmed = await appDialog({ title: `Reset two-factor authentication for ${user.username}?`, message: 'Their authenticator and recovery codes stop working and all their sessions end. They can sign in with the password alone until they enrol again. This is recorded in the audit log.', confirmText: 'Reset 2FA', cancelText: 'Cancel', danger: true });
+  if (!confirmed) return;
+  try {
+    const result = await withButtonBusy(button, () => api(`/api/auth/users/${encodeURIComponent(user.id)}/mfa/reset`, { method: 'POST' }), 'Resetting…');
+    if (!result) return;
+    toast(`Two-factor authentication reset for ${result.username}`);
+    await loadCollection('users');
+  } catch (e) { toast(e.message, true); }
+}
+
+function userRoleActions(user) {
+  if (user.isPrimary) return `<span class="user-protected">Primary administrator</span>${state.isPrimary ? '<button class="small-button danger" data-action="forceLogoutEveryone">Force logout everyone</button>' : ''}`;
   if (user.role === 'admin') return '<span class="user-protected">Administrator · peer protected</span>';
-  return `<button class="small-button" onclick="editUser('${encodeURIComponent(user.id)}')">Edit</button><button class="small-button danger" onclick="deleteUser('${encodeURIComponent(user.id)}')">Delete</button><button class="small-button danger" onclick="forceLogoutUser('${encodeURIComponent(user.id)}')">Force logout</button>`;
+  return `<button class="small-button" data-action="editUser" data-arg="${esc(encodeURIComponent(user.id))}">Edit</button><button class="small-button danger" data-action="deleteUser" data-arg="${esc(encodeURIComponent(user.id))}">Delete</button><button class="small-button danger" data-action="forceLogoutUser" data-arg="${esc(encodeURIComponent(user.id))}">Force logout</button>`;
 }
 
 function renderSettings() {
@@ -1841,7 +2162,11 @@ function renderSettingsUserList() {
   if (state.role !== 'admin') return;
   const list = $('#user-list');
   if (!list) return;
-  list.innerHTML = state.users.map(user => `<div class="user-row"><div><b>${esc(user.username)}</b><small>${esc(user.role)} · last login ${user.lastLoginAt ? fmtDate(user.lastLoginAt) : 'never'}</small></div><div class="user-actions">${userManagementActions(user)}</div></div>`).join('') || '<div class="empty">No user accounts match this search.</div>';
+  list.innerHTML = state.users.map(user => `<div class="user-row"><div><b>${esc(user.username)}</b><small>${esc(user.role)} · last login ${user.lastLoginAt ? fmtDate(user.lastLoginAt) : 'never'} · ${user.mfaEnabled ? '2FA on' : `<span class="${user.role === 'admin' ? 'user-mfa-off' : ''}">2FA off</span>`}${isUserLocked(user) ? ` · <span class="user-locked">locked until ${esc(fmtDate(user.lockedUntil))}</span>` : ''}</small></div><div class="user-actions">${userManagementActions(user)}</div></div>`).join('') || '<div class="empty">No user accounts match this search.</div>';
+  if (!list.dataset.mfaResetBound) {
+    list.dataset.mfaResetBound = '1';
+    list.addEventListener('click', event => { const button = event.target.closest('[data-reset-mfa]'); if (button) void resetUserMfa(button.dataset.resetMfa, button); });
+  }
 }
 
 function loadSettingsSection(section) {
@@ -1891,8 +2216,7 @@ function openUserModal(user = null) {
   password.placeholder = user ? 'Leave blank to keep current password' : 'At least 12 characters';
   form.querySelector('#save-user').textContent = user ? 'Save changes' : 'Add user';
   form.classList.remove('hidden');
-  document.body.classList.add('modal-open');
-  requestAnimationFrame(() => form.querySelector('input[name="username"]')?.focus());
+  openDialog(form, { onDismiss: closeUserModal, guardUnsaved: true, initialFocus: 'input[name="username"]' });
 }
 
 function closeUserModal() {
@@ -1900,7 +2224,7 @@ function closeUserModal() {
   if (!form) return;
   form.classList.add('hidden');
   delete form.dataset.editId;
-  document.body.classList.remove('modal-open');
+  releaseDialog(form);
 }
 
 function editUser(id) {
@@ -1934,13 +2258,23 @@ async function saveUser() {
   }
 }
 
-async function forceLogoutUser(id) {
+async function unlockUser(id, button = null) {
+  const user = state.users.find(item => item.id === decodeURIComponent(id));
+  if (!user) return;
+  try {
+    const result = await withButtonBusy(button, () => api(`/api/auth/users/${encodeURIComponent(user.id)}/unlock`, { method: 'POST' }), 'Unlocking…');
+    if (!result) return;
+    toast(`${result.username} can sign in again`);
+    await loadCollection('users');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function forceLogoutUser(id, button = null) {
   const user = state.users.find(item => item.id === decodeURIComponent(id));
   if (!user || user.isPrimary || user.role === 'admin') return toast('Only operator and viewer sessions can be revoked here', true);
   const confirmed = await appDialog({ title: `Force logout ${user.username}?`, message: 'All active sessions for this user will stop working immediately.', confirmText: 'Force logout', cancelText: 'Cancel', danger: true });
   if (!confirmed) return;
   try {
-    const button = document.querySelector(`button[onclick="forceLogoutUser('${encodeURIComponent(user.id)}')"]`);
     const result = await withButtonBusy(button, () => api(`/api/auth/users/${encodeURIComponent(user.id)}/logout-sessions`, { method: 'POST' }), 'Signing out…');
     if (!result) return;
     toast(`${result.sessionsClosed} session${result.sessionsClosed === 1 ? '' : 's'} closed`);
@@ -1972,22 +2306,47 @@ async function forceLogoutEveryone() {
   } catch (e) { toast(e.message, true); }
 }
 
+// Shows the restart in #restart-status: restarting, then success (and a reload) or a timeout with
+// guidance. Shared by "Restart application" and "Save and restart" for the environment.
+function setRestartStatus(text, tone = '') {
+  const status = $('#restart-status');
+  if (!status) return;
+  status.textContent = text;
+  status.dataset.tone = tone;
+  status.classList.toggle('hidden', !text);
+}
+async function confirmServerRestart(button) {
+  setRestartStatus('Restarting VaultBack. Waiting for the server to stop and come back…', 'progress');
+  if (button) setBusyButtonLabel(button, 'Waiting for restart…');
+  try {
+    await waitForRestartedServer();
+  } catch (error) {
+    setRestartStatus(error.message, 'danger');
+    toast(error.message, true);
+    return false;
+  }
+  setRestartStatus('VaultBack restarted. Reloading…', 'success');
+  toast('VaultBack restarted. Reloading…');
+  await new Promise(resolve => setTimeout(resolve, 600));
+  window.location.reload();
+  return true;
+}
 async function restartApplication() {
   const confirmed = await appDialog({ title: 'Restart VaultBack?', message: 'The application will briefly disconnect. Any backup currently running may be interrupted. Use this only when the service can be restarted by PM2, aaPanel, Docker, or another process manager.', confirmText: 'Restart application', cancelText: 'Cancel', danger: true });
   if (!confirmed) return;
+  const button = $('#restart-app');
   try {
-    const result = await withButtonBusy($('#restart-app'), () => api('/api/settings/restart', { method: 'POST' }), 'Restarting…');
-    if (!result) return;
-    toast(result.message || 'Restart requested');
-    setTimeout(() => location.reload(), 1600);
+    await withButtonBusy(button, async () => {
+      const result = await api('/api/settings/restart', { method: 'POST' });
+      if (!result) return;
+      await confirmServerRestart(button);
+    }, 'Restarting…');
   } catch (e) {
+    setRestartStatus('');
     toast(e.message, true);
   }
 }
 
-if ($('#new-user')) $('#new-user').onclick = () => openUserModal();
-if ($('#cancel-user')) $('#cancel-user').onclick = closeUserModal;
-if ($('#save-user')) $('#save-user').onclick = saveUser;
 if ($('#refresh-sessions')) $('#refresh-sessions').onclick = () => void withButtonBusy($('#refresh-sessions'), loadSessions, 'Refreshing…');
 if ($('#logout-lower-sessions')) $('#logout-lower-sessions').onclick = forceLogoutLowerSessions;
 if ($('#logout-all-sessions')) $('#logout-all-sessions').onclick = forceLogoutEveryone;
@@ -2055,7 +2414,7 @@ function renderSessionsWithUsage() {
   const count = $('#sessions-count');
   if (!policyHost || !table) return;
   const enabled = Boolean(policy?.enabled);
-  policyHost.innerHTML = `<article class="session-policy-card"><span class="kicker">ENVIRONMENT</span><strong>${esc(policy?.environment || 'development')}</strong><small>${enabled ? 'Production protections active' : 'Rate limiting disabled in development'}</small></article><article class="session-policy-card"><span class="kicker">API LIMIT</span><strong>${enabled ? `${esc(policy?.requestsPerMinute || 800)} / min` : 'Disabled'}</strong><small>Per client IP address</small></article><article class="session-policy-card"><span class="kicker">AUTH LIMIT</span><strong>${enabled ? `${esc(policy?.authenticationAttempts || 10)} / ${esc(policy?.authenticationWindowMinutes || 15)} min` : 'Disabled'}</strong><small>Login and setup attempts</small></article><article class="session-policy-card"><span class="kicker">STORAGE</span><strong>${esc(policy?.storage || 'Server memory')}</strong><small>Not persisted between restarts</small></article>`;
+  policyHost.innerHTML = `<article class="session-policy-card"><span class="kicker">ENVIRONMENT</span><strong>${esc(policy?.environment || 'development')}</strong><small>${enabled ? 'Production protections active' : 'API rate limit off in development; login limits stay on'}</small></article><article class="session-policy-card"><span class="kicker">API LIMIT</span><strong>${enabled ? `${esc(policy?.requestsPerMinute || 800)} / min` : 'Disabled'}</strong><small>Per client IP address</small></article><article class="session-policy-card"><span class="kicker">AUTH LIMIT</span><strong>${policy?.authenticationEnabled || enabled ? `${esc(policy?.authenticationAttempts || 10)} / ${esc(policy?.authenticationWindowMinutes || 15)} min` : 'Disabled'}</strong><small>Login and setup attempts per IP${policy?.accountLockoutThreshold ? ` · account locks after ${esc(policy.accountLockoutThreshold)} failures` : ''}</small></article><article class="session-policy-card"><span class="kicker">CLIENT ADDRESS</span><strong>${esc(policy?.trustProxy || 'Socket address')}</strong><small>Set with TRUST_PROXY</small></article><article class="session-policy-card"><span class="kicker">STORAGE</span><strong>${esc(policy?.storage || 'Server memory')}</strong><small>Not persisted between restarts</small></article>`;
   const items = state.sessions || [];
   const logoutAll = $('#logout-all-sessions');
   if (logoutAll) logoutAll.classList.toggle('hidden', !state.isPrimary);
@@ -2128,31 +2487,8 @@ function initializeWorkspaceSections() {
   }
 }
 
-let workspaceFieldSequence = 0;
-function associateWorkspaceLabels(root = document) {
-  root.querySelectorAll('.field').forEach(field => {
-    const label = field.querySelector('label');
-    const control = field.querySelector('input,select,textarea');
-    if (!label || !control || label.contains(control) || label.htmlFor) return;
-    if (!control.id) control.id = `workspace-field-${++workspaceFieldSequence}`;
-    label.htmlFor = control.id;
-  });
-}
-associateWorkspaceLabels();
-new MutationObserver(() => associateWorkspaceLabels()).observe(document.body, { childList: true, subtree: true });
 initializeWorkspaceSections();
 
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Tab') return;
-  const dialogs = [...document.querySelectorAll('.confirm-dialog, .form-panel:not(.hidden), .user-form:not(.hidden), .process-modal')].filter(el => el.getClientRects().length);
-  const dialog = dialogs.at(-1);
-  if (!dialog) return;
-  const controls = [...dialog.querySelectorAll('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')].filter(el => el.getClientRects().length);
-  const first = controls[0]; const last = controls.at(-1);
-  if (!first) return;
-  if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
-  else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
-});
 
 setInterval(() => { if (state.currentView === 'dashboard') renderOverviewOperations(); }, 15000);
 

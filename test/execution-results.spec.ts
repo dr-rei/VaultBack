@@ -74,7 +74,7 @@ describe('durable execution results', () => {
     const storage = {
       get: jest.fn(() => ({id:'s1'})),
       upload: jest.fn(async () => { if (mode === 'post-upload cancellation') controller.abort(new Error('stopped')); return {location:'confirmed-location'}; }),
-      rotate: jest.fn(async () => {
+      retentionBlockedReason: jest.fn(() => {
         expect(database.db.prepare('SELECT status,storage_location FROM backup_runs WHERE attempt_id=?').get(context.attemptId)).toEqual({status:'success',storage_location:'confirmed-location'});
         throw new Error('provider retention unavailable');
       })

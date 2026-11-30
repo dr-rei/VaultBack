@@ -70,7 +70,22 @@
     };
   }
 
-  const api = { snapshotFingerprint, createLiveRefreshCoordinator, createLiveOrchestrator };
+  // Label for the live-update indicators (header chip, Live processes view and modal). Only an open
+  // stream is "Live updates"; a dropped stream says so instead of implying the data is current.
+  // connection: { status: 'connecting' | 'live' | 'reconnecting' | 'stale', since: epoch ms when it dropped }.
+  function liveConnectionStatus(connection, activeCount, formatTime) {
+    const status = connection && connection.status;
+    const active = Number(activeCount || 0);
+    if (status === 'live') return { state: 'live', text: active ? `${active} active · live updates` : 'Live updates' };
+    if (status === 'reconnecting') return { state: 'reconnecting', text: 'Reconnecting…' };
+    if (status === 'stale') {
+      const since = connection.since ? formatTime(connection.since) : '';
+      return { state: 'stale', text: since ? `Stale since ${since}` : 'Live updates stopped' };
+    }
+    return { state: 'connecting', text: 'Connecting…' };
+  }
+
+  const api = { snapshotFingerprint, createLiveRefreshCoordinator, createLiveOrchestrator, liveConnectionStatus };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VaultBackLive = api;
 })(typeof window === 'undefined' ? globalThis : window);

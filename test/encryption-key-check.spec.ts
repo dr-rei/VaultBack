@@ -23,7 +23,8 @@ describe('encryption key check', () => {
     store.db.prepare('INSERT INTO app_settings(key,value) VALUES (?,?)').run('asset_cache', JSON.stringify({ enabled: true }));
     store.db.prepare('INSERT INTO app_settings(key,value) VALUES (?,?)').run('notifications', store.encrypt({ provider: 'discord' }));
     await reopen();
-    expect(store.encryptionStatus()).toMatchObject({ status: 'ok', checkedRecords: 1 });
+    // The notification settings plus the stored audit chain key; plaintext rows are not counted.
+    expect(store.encryptionStatus()).toMatchObject({ status: 'ok', checkedRecords: 2 });
     expect(() => store.assertEncryptionHealthy()).not.toThrow();
   });
 

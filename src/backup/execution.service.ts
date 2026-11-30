@@ -6,6 +6,9 @@ import crypto from 'node:crypto';
 import { ExecutionStore } from './execution.store';
 import { selectionFingerprint, ConfigurationSnapshot, ExecutionTrigger, ExecutionView, PairSelection, RequestActor } from './execution.types';
 
+/** Consecutive enqueue failures after which a schedule enters its error state and one alert is sent. */
+export const ENQUEUE_FAILURE_LIMIT = 3;
+
 @Injectable()
 export class ExecutionService implements OnApplicationBootstrap {
   private executor?: BackupService;
@@ -112,9 +115,29 @@ export class ExecutionService implements OnApplicationBootstrap {
         if (bounded) db.prepare('UPDATE backup_executions SET cleanup_warnings_json=? WHERE id=?').run(JSON.stringify(['Missed occurrence count is at least 10000; enumeration was bounded']),execution.id);
       } else db.prepare('INSERT INTO execution_events(id,execution_id,kind,payload_json,created_at) VALUES (?,?,?,?,?)').run(crypto.randomUUID(),(active as any).id,'overlap_skipped',JSON.stringify({from:job.next_run_at,to:last,count}),now);
       db.prepare('UPDATE backup_jobs SET next_run_at=? WHERE id=?').run(occurrence,job.id);
-    }); } catch (error: any) {
-      db.prepare('INSERT INTO execution_events(id,kind,payload_json,created_at) VALUES (?,?,?,?)').run(crypto.randomUUID(),'schedule_enqueue_failed',JSON.stringify({jobId:job.id,error:String(error?.message || error).slice(0,500)}),now);
-    } } this.pump();
+      if (Number(job.enqueue_failure_count) > 0 || job.enqueue_error_at) {
+        db.prepare('UPDATE backup_jobs SET enqueue_failure_count=0,enqueue_error_at=NULL WHERE id=?').run(job.id);
+        if (job.enqueue_error_at) db.prepare('INSERT INTO execution_events(id,kind,payload_json,created_at) VALUES (?,?,?,?)').run(crypto.randomUUID(),'schedule_enqueue_recovered',JSON.stringify({jobId:job.id,failures:Number(job.enqueue_failure_count) || 0,errorSince:job.enqueue_error_at}),now);
+      }
+    }); } catch (error: any) { this.recordEnqueueFailure(job, error, now); } } this.pump();
+  }
+  /**
+   * A schedule that cannot be queued is retried every minute. The first failures each write a
+   * `schedule_enqueue_failed` event; failure number ENQUEUE_FAILURE_LIMIT puts the schedule in an error state
+   * (`enqueue_error_at`) and writes one `schedule_enqueue_error` event, which the Notification outbox sends as
+   * one alert. Later failures only count. The next successful enqueue clears the state and writes
+   * `schedule_enqueue_recovered`.
+   */
+  private recordEnqueueFailure(job: any, error: any, now: string) {
+    const db = this.store.database.db;
+    const failures = (Number(job.enqueue_failure_count) || 0) + 1;
+    const payload = JSON.stringify({jobId:job.id,failures,error:String(error?.message || error).slice(0,500)});
+    db.transaction(() => {
+      const entersError = !job.enqueue_error_at && failures >= ENQUEUE_FAILURE_LIMIT;
+      db.prepare('UPDATE backup_jobs SET enqueue_failure_count=?,enqueue_error_at=COALESCE(enqueue_error_at,?) WHERE id=?').run(failures,entersError ? now : null,job.id);
+      if (entersError) db.prepare('INSERT INTO execution_events(id,kind,payload_json,created_at) VALUES (?,?,?,?)').run(crypto.randomUUID(),'schedule_enqueue_error',payload,now);
+      else if (!job.enqueue_error_at) db.prepare('INSERT INTO execution_events(id,kind,payload_json,created_at) VALUES (?,?,?,?)').run(crypto.randomUUID(),'schedule_enqueue_failed',payload,now);
+    });
   }
   cancel(id: string, actor: RequestActor, stopRunningConfirmed = false): ExecutionView {
     this.actor(actor, 'manual');
@@ -145,7 +168,7 @@ export class ExecutionService implements OnApplicationBootstrap {
   groups() {
     const db = this.store.database.db; const globalConcurrency = this.setting('execution_concurrency',4);
     const groups = new Map<string,any>((db.prepare('SELECT id,name,concurrency FROM source_groups ORDER BY name,id').all() as any[]).map(group => [group.id,{...group,connectionIds:[]}]));
-    for (const source of db.prepare('SELECT id,host,port,source_group_id FROM database_connections ORDER BY id').all() as any[]) {
+    for (const source of db.prepare('SELECT id,host,port,source_group_id FROM database_connections WHERE archived_at IS NULL ORDER BY id').all() as any[]) {
       const automatic = this.automaticGroup(source);
       const id = source.source_group_id && !source.source_group_id.startsWith('host:') ? source.source_group_id : automatic.id;
       if (!groups.has(id)) groups.set(id,{id,name:automatic.name,concurrency:1,connectionIds:[]});
@@ -185,6 +208,7 @@ export class ExecutionService implements OnApplicationBootstrap {
     return db.transaction(() => {
       const job = db.prepare('SELECT * FROM backup_jobs WHERE id=?').get(jobId) as any;
       if (!job) throw new NotFoundException('Backup schedule not found');
+      if (job.archived_at) throw new BadRequestException('Archived schedules cannot run');
       const connections = db.prepare('SELECT connection_id,database_names FROM backup_job_connections WHERE job_id=? ORDER BY position,connection_id').all(jobId) as any[];
       const targets = db.prepare('SELECT storage_target_id,required FROM backup_job_storages WHERE job_id=? ORDER BY position,storage_target_id').all(jobId) as any[];
       if (!connections.length) connections.push({ connection_id: job.database_connection_id, database_names: job.database_names });

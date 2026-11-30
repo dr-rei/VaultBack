@@ -9,6 +9,41 @@ export class CredentialsDto {
   @IsString() @MinLength(1) @MaxLength(512) password!: string;
 }
 
+export class MfaLoginDto {
+  @ApiProperty({ description: 'Pending-login token returned by the password step. Valid for 5 minutes.', example: 'pending-login-token' })
+  @IsString() @IsNotEmpty() @MaxLength(128) mfaToken!: string;
+  @ApiProperty({ description: 'Six-digit authenticator code, or an unused recovery code.', example: '123456' })
+  @IsString() @IsNotEmpty() @MaxLength(32) code!: string;
+}
+
+export class MfaPasswordDto {
+  @ApiProperty({ description: 'Current account password.', format: 'password', minLength: 1, maxLength: 512 })
+  @IsString() @MinLength(1) @MaxLength(512) password!: string;
+}
+
+export class ApiTokenCreateDto {
+  @ApiProperty({ description: 'Name that says what the token is for.', example: 'nightly-ci', minLength: 1, maxLength: 60 })
+  @IsString() @IsNotEmpty() @MaxLength(60) name!: string;
+  @ApiProperty({ description: 'read (viewer actions), operate (operator actions such as running backups and restores) or admin. Never above your own role.', enum: ['read', 'operate', 'admin'] })
+  @IsString() @IsIn(['read', 'operate', 'admin']) scope!: string;
+  @ApiProperty({ description: 'Days until the token expires; at most API_TOKEN_MAX_LIFETIME_DAYS (default 90).', example: 30, minimum: 1, maximum: 365 })
+  @Type(() => Number) @IsInt() @Min(1) @Max(365) expiresInDays!: number;
+  @ApiProperty({ description: 'Current account password.', format: 'password', minLength: 1, maxLength: 512 })
+  @IsString() @MinLength(1) @MaxLength(512) password!: string;
+}
+
+export class MfaCodeDto {
+  @ApiProperty({ description: 'Six-digit authenticator code.', example: '123456' })
+  @IsString() @IsNotEmpty() @MaxLength(32) code!: string;
+}
+
+export class MfaDisableDto {
+  @ApiProperty({ description: 'Current account password.', format: 'password', minLength: 1, maxLength: 512 })
+  @IsString() @MinLength(1) @MaxLength(512) password!: string;
+  @ApiProperty({ description: 'Six-digit authenticator code, or an unused recovery code.', example: '123456' })
+  @IsString() @IsNotEmpty() @MaxLength(32) code!: string;
+}
+
 export class UserDto {
   @ApiPropertyOptional({ description: 'Username. Required when creating a user; omit to keep the current value during an update.', example: 'operator-one' })
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(128) username?: string;
@@ -67,6 +102,13 @@ export class StorageTargetDto {
   @IsIn(['local', 'ftp', 'webdav', 'google-drive', 'onedrive', 's3']) type!: 'local' | 'ftp' | 'webdav' | 'google-drive' | 'onedrive' | 's3';
   @ApiProperty({ description: 'Provider-specific configuration. Secrets are encrypted before storage.', type: 'object', additionalProperties: true, example: { directory: './data/backups' } })
   @IsObject() config!: Record<string, unknown>;
+}
+
+export class DeleteReferenceDto {
+  @ApiPropertyOptional({ description: 'Set to "archive" to keep run history reachable when the item has backup runs or artifacts. History is never deleted.', enum: ['archive'], example: 'archive' })
+  @IsOptional() @IsIn(['archive']) mode?: 'archive';
+  @ApiPropertyOptional({ description: 'The exact name of the schedule, connection or storage target. Required with mode "archive".', example: 'Nightly production backup' })
+  @IsOptional() @IsString() @MaxLength(256) confirmName?: string;
 }
 
 export class BackupObjectDto {
@@ -158,10 +200,19 @@ export class RestoreDto {
   @IsIn(['overwrite', 'new']) mode!: string;
   @ApiPropertyOptional({ description: 'Required when mode is new; the destination database name.', example: 'application_db_restored' })
   @IsOptional() @IsString() @MaxLength(64) databaseName?: string;
-  @ApiProperty({ description: 'Must be true to confirm an overwrite when mode is overwrite.', example: false })
-  @IsBoolean() overwriteConfirmed!: boolean;
+  @ApiPropertyOptional({ description: 'Required when mode is overwrite: the target database name typed by the operator (several names separated by commas). The server compares it with the backup\'s database names.', example: 'application_db' })
+  @IsOptional() @IsString() @MaxLength(4096) confirmDatabaseName?: string;
   @ApiPropertyOptional({ description: 'Legacy compatibility field; every restore is verified before success is reported.', example: true, default: true })
   @IsOptional() @IsBoolean() verifyAfterRestore?: boolean;
+}
+
+export class RestorePreflightDto {
+  @ApiProperty({ description: 'Destination database connection ID.', example: 'conn_01HXYZ123' })
+  @IsString() @IsNotEmpty() @MaxLength(128) connectionId!: string;
+  @ApiProperty({ description: 'Restore mode the preflight checks.', enum: ['overwrite', 'new'], example: 'new' })
+  @IsIn(['overwrite', 'new']) mode!: string;
+  @ApiPropertyOptional({ description: 'Required when mode is new; the destination database name.', example: 'application_db_restored' })
+  @IsOptional() @IsString() @MaxLength(64) databaseName?: string;
 }
 
 export class EnvironmentDto {
@@ -182,7 +233,7 @@ export class NotificationEventsDto {
   @IsOptional() @IsBoolean() backup_success?: boolean;
   @ApiPropertyOptional({ description: 'Notify when a backup fails.', example: true })
   @IsOptional() @IsBoolean() backup_failed?: boolean;
-  @ApiPropertyOptional({ description: 'Notify when a backup is retried.', example: true })
+  @ApiPropertyOptional({ description: 'Deprecated and ignored: no event ever used this preference. Accepted so older clients are not rejected.', deprecated: true })
   @IsOptional() @IsBoolean() backup_retry?: boolean;
   @ApiPropertyOptional({ description: 'Notify when a backup is stale.', example: false })
   @IsOptional() @IsBoolean() backup_stale?: boolean;
@@ -190,28 +241,62 @@ export class NotificationEventsDto {
   @IsOptional() @IsBoolean() storage_failed?: boolean;
   @ApiPropertyOptional({ description: 'Notify when application capacity is low.', example: true })
   @IsOptional() @IsBoolean() capacity_warning?: boolean;
+  @ApiPropertyOptional({ description: 'Notify when an operator restore completes and verifies. Off by default.', example: false })
+  @IsOptional() @IsBoolean() restore_success?: boolean;
+  @ApiPropertyOptional({ description: 'Notify when an operator restore that started fails.', example: true })
+  @IsOptional() @IsBoolean() restore_failed?: boolean;
+  @ApiPropertyOptional({ description: 'Notify when an artifact rehearsal, PITR rehearsal or scheduled recovery test fails.', example: true })
+  @IsOptional() @IsBoolean() rehearsal_failed?: boolean;
+  @ApiPropertyOptional({ description: 'Notify when PITR binlog coverage changes into a gap.', example: true })
+  @IsOptional() @IsBoolean() pitr_gap?: boolean;
+}
+
+export class NotificationSmtpDto {
+  @ApiPropertyOptional({ description: 'SMTP server host name or address.', example: 'smtp.example.com' })
+  @IsOptional() @IsString() @MaxLength(253) host?: string;
+  @ApiPropertyOptional({ description: 'SMTP port. Defaults to 465 for implicit TLS, 587 for STARTTLS and 25 without TLS.', example: 587 })
+  @IsOptional() @IsInt() @Min(1) @Max(65535) port?: number;
+  @ApiPropertyOptional({ description: 'Connection security: implicit TLS, STARTTLS (required), or none. Credentials are refused without TLS.', enum: ['tls', 'starttls', 'none'], example: 'starttls' })
+  @IsOptional() @IsIn(['tls', 'starttls', 'none']) security?: string;
+  @ApiPropertyOptional({ description: 'SMTP user name. Leave empty for an unauthenticated relay.', example: 'vaultback@example.com' })
+  @IsOptional() @IsString() @MaxLength(256) username?: string;
+  @ApiPropertyOptional({ description: 'SMTP password, stored encrypted. Leave blank to keep the saved password.', example: 'smtp-password', format: 'password' })
+  @IsOptional() @IsString() @MaxLength(512) password?: string;
+  @ApiPropertyOptional({ description: 'Sender address.', example: 'vaultback@example.com' })
+  @IsOptional() @IsString() @MaxLength(320) from?: string;
+  @ApiPropertyOptional({ description: 'Recipient addresses separated by commas (up to 20).', example: 'ops@example.com, dba@example.com' })
+  @IsOptional() @IsString() @MaxLength(4000) to?: string;
 }
 
 export class NotificationDto {
   @ApiPropertyOptional({ description: 'Enable outbound notifications.', example: true })
   @IsOptional() @IsBoolean() enabled?: boolean;
-  @ApiPropertyOptional({ description: 'Notification provider.', enum: ['discord', 'telegram', 'generic'], example: 'discord' })
-  @IsOptional() @IsIn(['discord', 'telegram', 'generic']) provider?: string;
-  @ApiPropertyOptional({ description: 'Webhook URL for Discord or a generic webhook provider.', example: 'https://example.invalid/webhook' })
+  @ApiPropertyOptional({ description: 'Notification provider. One provider is active at a time; unknown providers are rejected.', enum: ['email', 'slack', 'teams', 'discord', 'generic', 'telegram'], example: 'slack' })
+  @IsOptional() @IsIn(['email', 'slack', 'teams', 'discord', 'generic', 'telegram']) provider?: string;
+  @ApiPropertyOptional({ description: 'HTTPS webhook URL for Slack, Microsoft Teams, Discord or a custom webhook. Must resolve to public addresses unless NOTIFICATION_ALLOW_PRIVATE_TARGETS is set. Leave blank to keep the saved URL.', example: 'https://hooks.slack.com/services/T000/B000/XXXX' })
   @IsOptional() @IsString() @MaxLength(2000) webhookUrl?: string;
-  @ApiPropertyOptional({ description: 'Webhook authentication token.', example: 'webhook-token', format: 'password' })
+  @ApiPropertyOptional({ description: 'Bearer token sent only to the custom webhook provider.', example: 'webhook-token', format: 'password' })
   @IsOptional() @IsString() @MaxLength(512) webhookToken?: string;
   @ApiPropertyOptional({ description: 'Telegram bot token.', example: '123456:bot-token', format: 'password' })
   @IsOptional() @IsString() @MaxLength(512) botToken?: string;
   @ApiPropertyOptional({ description: 'Telegram chat ID.', example: '-1001234567890' })
   @IsOptional() @IsString() @MaxLength(128) chatId?: string;
+  @ApiPropertyOptional({ description: 'SMTP settings for the email provider.', type: () => NotificationSmtpDto })
+  @IsOptional() @ValidateNested() @Type(() => NotificationSmtpDto) smtp?: NotificationSmtpDto;
   @ApiPropertyOptional({ description: 'Event notification switches.', type: () => NotificationEventsDto })
   @IsOptional() @ValidateNested() @Type(() => NotificationEventsDto) events?: NotificationEventsDto;
 }
 
 export class FullExportDto {
-  @ApiProperty({ description: 'Password used to encrypt the full configuration export.', example: 'migration-password', minLength: 1, maxLength: 512, format: 'password' })
+  @ApiProperty({ description: 'Password used to encrypt the full configuration export (at least 16 characters, checked by the service). The package contains every saved credential and every encryption key.', example: 'long-migration-password', minLength: 16, maxLength: 512, format: 'password' })
   @IsString() @MinLength(1) @MaxLength(512) password!: string;
+}
+
+export class RotateEncryptionKeyDto {
+  @ApiProperty({ description: 'Current password of the signed-in primary administrator, re-entered to authorize the key rotation.', example: 'current-admin-password', minLength: 1, maxLength: 512, format: 'password' })
+  @IsString() @MinLength(1) @MaxLength(512) currentPassword!: string;
+  @ApiProperty({ description: 'Must be exactly ROTATE ENCRYPTION KEY.', example: 'ROTATE ENCRYPTION KEY', maxLength: 64 })
+  @IsString() @MaxLength(64) confirmation!: string;
 }
 
 export class FullImportDto {
@@ -219,6 +304,10 @@ export class FullImportDto {
   @IsObject() package!: Record<string, unknown>;
   @ApiProperty({ description: 'Password used to decrypt the imported configuration package.', example: 'migration-password', minLength: 1, maxLength: 512, format: 'password' })
   @IsString() @MinLength(1) @MaxLength(512) password!: string;
+  @ApiProperty({ description: 'Current password of the signed-in primary administrator, re-entered to authorize replacing the configuration.', example: 'current-admin-password', minLength: 1, maxLength: 512, format: 'password' })
+  @IsString() @MinLength(1) @MaxLength(512) currentPassword!: string;
+  @ApiProperty({ description: 'Typed confirmation phrase. Must be exactly "REPLACE CONFIGURATION".', example: 'REPLACE CONFIGURATION', maxLength: 64 })
+  @IsString() @MaxLength(64) confirmation!: string;
 }
 
 export class RecoveryPlanDto {

@@ -69,12 +69,35 @@ Required host tools are Node.js 22 or newer, PM2, and the platform's normal `cur
    git push origin main --follow-tags
    ```
 
-3. GitHub Actions runs `.github/workflows/release.yml`, builds `dist/`, creates the archive, calculates its SHA-256 checksum, creates `latest.json`, and publishes a GitHub Release.
+3. GitHub Actions runs `.github/workflows/release.yml`, builds `dist/`, creates the archive, calculates its SHA-256 checksum, creates `latest.json`, signs it into `latest.json.sig` with the `UPDATE_SIGNING_KEY` secret, and publishes a GitHub Release.
 4. Confirm the release asset and `latest.json` are publicly readable before enabling automatic checks for users. The manifest includes the release history, so administrators running an older version can review every newer release in **Settings → Software updates**.
 
 Release descriptions are generated from the Conventional Commit prefixes between the previous tag and the new tag. `feat:` entries appear under **New features**, `fix:` under **Bug fixes**, `security:` under **Security**, and `docs:` under **Documentation**. Every release also includes upgrade notes and a direct comparison link. Use clear messages such as `feat: show application version in footer` or `fix: use POST for release checks` so the public release page explains what changed.
 
 Do not put `data/`, `.env`, credentials, local backups, or `tools/` binaries into the release archive. The package script intentionally excludes them.
+
+## Sign update manifests
+
+The in-app updater accepts `latest.json` only with a valid detached Ed25519 signature in `latest.json.sig` (base64 of the 64-byte signature over the exact file bytes). The release workflow signs the manifest with the repository secret `UPDATE_SIGNING_KEY` and **fails if the secret is missing**, so a release is never published with an unsigned manifest.
+
+Generate the key pair once, on a trusted machine, outside the repository:
+
+```bash
+openssl genpkey -algorithm ed25519 -out update-signing-key.pem
+openssl pkey -in update-signing-key.pem -pubout -out update-public-key.pem
+```
+
+(Without OpenSSL: `node -e "const k=require('crypto').generateKeyPairSync('ed25519');require('fs').writeFileSync('update-signing-key.pem',k.privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});require('fs').writeFileSync('update-public-key.pem',k.publicKey.export({type:'spki',format:'pem'}))"`.)
+
+1. Store the full contents of `update-signing-key.pem` as the GitHub Actions secret `UPDATE_SIGNING_KEY` (Settings → Secrets and variables → Actions). Keep an offline backup; never commit it.
+2. Commit `update-public-key.pem` as `scripts/release-keys/update-public-key.pem`. Releases ship it, and installs pin it. `scripts/sign-release-manifest.mjs` refuses to sign when the secret does not match this file.
+3. The first release that ships the public key still has to be installed with the release install scripts (or with `UPDATE_PUBLIC_KEY` set by hand), because older installs did not check signatures and installs without a key refuse in-app updates.
+
+To sign a manifest by hand: `UPDATE_SIGNING_KEY="$(cat update-signing-key.pem)" node scripts/sign-release-manifest.mjs --manifest release/latest.json`.
+
+Key rotation: commit the new public key and release with the **old** signing key once (installs trust the release signed by the key they pin, then pin the new key it ships); afterwards switch the secret to the new private key. If the private key leaks, remove it from the secret, publish a new key, and tell operators to set `UPDATE_PUBLIC_KEY` or reinstall with the install scripts, because a leaked key can sign a manifest that installs trust.
+
+A self-hosted feed must publish `latest.json.sig` next to `latest.json` (or set `UPDATE_SIGNATURE_URL`) and set `UPDATE_PUBLIC_KEY` to its own public key.
 
 ## Configure a deployment
 
@@ -113,7 +136,7 @@ The manifest must contain a semantic `version`, optional release notes, and an a
 }
 ```
 
-`UPDATE_PM2_APP` is important for unattended updates. The updater stops the named PM2 process, verifies the archive, makes a rollback copy of managed application files, installs dependencies, restarts PM2, and checks `/api/health`. If installation or health verification fails, it restores the previous release and restarts PM2. The updater never replaces `data/`, `tools/`, or `.env`.
+`UPDATE_PM2_APP` is important for unattended updates. The updater stops the named PM2 process, verifies the archive, makes a rollback copy of managed application files, installs dependencies, restarts PM2, and checks `/api/health`. If installation or health verification fails, it restores the previous release and restarts PM2. The updater never replaces `data/`, `tools/`, or `.env`. It runs with a minimal environment (no credentials or encryption keys) and holds `data/update.lock` for its whole run, so only one update runs at a time.
 
 ## aaPanel user flow
 

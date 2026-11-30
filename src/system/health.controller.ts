@@ -1,8 +1,8 @@
-import { Controller, Get, Injectable } from '@nestjs/common';
-import { HealthCheck, HealthCheckService, HealthIndicator, HealthIndicatorResult } from '@nestjs/terminus';
+import { Controller, Get, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { HealthCheckService, HealthIndicator, HealthIndicatorResult } from '@nestjs/terminus';
 import { DatabaseService } from '../database/database.service';
 import { SystemService } from './system.service';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ApiExampleResponse } from '../common/swagger-responses';
 
 @Injectable()
@@ -40,16 +40,23 @@ export class VaultbackHealthIndicator extends HealthIndicator {
 export class HealthController {
   constructor(private readonly health: HealthCheckService, private readonly indicator: VaultbackHealthIndicator, private readonly system: SystemService) {}
 
+  // Public and unauthenticated, so it reports the overall status only. Component details (encryption,
+  // capacity, error text) stay on the authenticated Settings and Overview pages.
   @Get('ready')
-  @HealthCheck()
-  @ApiOperation({ summary: 'Check database, encryption, and capacity readiness.' })
-  @ApiExampleResponse(200, 'Readiness report.', { status: 'ok', info: { database: { status: 'up' }, encryption: { status: 'up', checkedRecords: 12 }, capacity: { status: 'up', locations: [] } }, error: {}, details: { database: { status: 'up' }, encryption: { status: 'up', checkedRecords: 12 }, capacity: { status: 'up', locations: [] } } })
-  readiness() {
-    return this.health.check([
-      () => this.indicator.checkDatabase('database'),
-      () => this.indicator.checkEncryption('encryption'),
-      () => this.indicator.checkCapacity('capacity')
-    ]);
+  @ApiOperation({ summary: 'Check database, encryption, and capacity readiness. Returns the overall status only; 503 when not ready.' })
+  @ApiExampleResponse(200, 'Ready.', { status: 'ok' })
+  @ApiResponse({ status: 503, description: 'Not ready.', schema: { example: { status: 'error' } } })
+  async readiness() {
+    try {
+      await this.health.check([
+        () => this.indicator.checkDatabase('database'),
+        () => this.indicator.checkEncryption('encryption'),
+        () => this.indicator.checkCapacity('capacity')
+      ]);
+      return { status: 'ok' };
+    } catch {
+      throw new ServiceUnavailableException({ status: 'error' });
+    }
   }
 
   @Get()

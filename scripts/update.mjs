@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
@@ -38,6 +39,8 @@ const healthUrl = argument('health-url');
 const healthHost = argument('health-host', String(envFile.APP_DOMAIN || '127.0.0.1').split(',')[0].trim() || '127.0.0.1');
 const pm2App = argument('pm2-app', String(envFile.UPDATE_PM2_APP || 'vaultback').trim() || 'vaultback');
 const statusFile = path.join(dataDir, 'update-status.json');
+// The server creates this lock before it starts the script; the script takes it over and removes it when it ends.
+const lockFile = argument('lock-file') ? path.resolve(argument('lock-file')) : '';
 const workRoot = path.join(dataDir, 'tmp', 'release-update');
 const logFile = path.join(dataDir, 'logs', 'update.log');
 let logFd;
@@ -206,7 +209,8 @@ async function main() {
     run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['ci', '--omit=dev', '--ignore-scripts'], { cwd: appRoot });
     if (pm2App) {
       writeStatus('restarting', { progress: 95 });
-      run('pm2', ['restart', pm2App, '--update-env']);
+      // No --update-env: the script runs with a minimal environment, and PM2 must keep the application's own.
+      run('pm2', ['restart', pm2App]);
       if (!await waitForHealth(true)) throw new Error(`The updated application did not pass its health check at ${healthUrl}.`);
     }
   } catch (error) {
@@ -214,7 +218,7 @@ async function main() {
     copyManaged(rollback, appRoot, true);
     try { run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['ci', '--omit=dev', '--ignore-scripts'], { cwd: appRoot }); } catch {}
     if (pm2App && stopped) {
-      try { run('pm2', ['restart', pm2App, '--update-env']); } catch {}
+      try { run('pm2', ['restart', pm2App]); } catch {}
     }
     throw new Error(`Update failed and the previous release was restored: ${String(error?.message || error).slice(0, 380)}`);
   }
@@ -222,7 +226,15 @@ async function main() {
   log(`update completed: ${targetVersion}`);
 }
 
+function takeOverLock() {
+  if (!lockFile) return;
+  let current = {};
+  try { current = JSON.parse(fs.readFileSync(lockFile, 'utf8')); } catch {}
+  fs.writeFileSync(lockFile, `${JSON.stringify({ ...current, pid: process.pid, host: os.hostname(), targetVersion, startedAt: current.startedAt || new Date().toISOString() })}\n`, { mode: 0o600 });
+}
+
 try {
+  takeOverLock();
   await main();
 } catch (error) {
   const message = String(error?.stack || error?.message || error).slice(0, 2000);
@@ -231,5 +243,8 @@ try {
 } finally {
   if (logFd !== undefined) {
     try { fs.closeSync(logFd); } catch {}
+  }
+  if (lockFile) {
+    try { fs.rmSync(lockFile, { force: true }); } catch {}
   }
 }

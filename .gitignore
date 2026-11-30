@@ -15,3 +15,7 @@ release/
 tools/**/*
 !tools/**/bin/
 !tools/**/bin/.gitkeep
+
+# Playwright browser smoke test output
+playwright-report/
+test-results/

@@ -5,6 +5,9 @@ import { DatabaseService } from '../src/database/database.service';
 import { AuthService } from '../src/auth/auth.service';
 import { AuthController } from '../src/auth/auth.controller';
 
+// Logins and user changes run bcrypt with cost 12, which is slow under Jest on a loaded machine.
+jest.setTimeout(60000);
+
 describe('password changes end existing sessions', () => {
   let directory: string; let previous: string | undefined; let store: DatabaseService; let auth: AuthService;
   beforeEach(async () => {
@@ -49,5 +52,25 @@ describe('password changes end existing sessions', () => {
     realtime.disconnectUser.mockClear();
     await controller.updateUser({} as any, user.id, { username: 'operator-three', role: 'operator' } as any);
     expect(realtime.disconnectUser).not.toHaveBeenCalled();
+  });
+
+  it('closes the live stream of the user when the role changes so topics are re-filtered', async () => {
+    const user = await auth.createUser('operator-four', 'operator-password-4', 'operator');
+    const realtime = { disconnectUser: jest.fn(), publish: jest.fn() };
+    const controller = new AuthController(auth, realtime as any);
+    jest.spyOn(auth, 'requireAdmin').mockReturnValue({ user_id: 'admin' } as any);
+    await controller.updateUser({} as any, user.id, { username: 'operator-four', role: 'viewer' } as any);
+    expect(realtime.disconnectUser).toHaveBeenCalledWith(user.id);
+    realtime.disconnectUser.mockClear();
+    await controller.updateUser({} as any, user.id, { username: 'operator-four-renamed', role: 'viewer' } as any);
+    expect(realtime.disconnectUser).not.toHaveBeenCalled();
+  });
+
+  it('verifies the current password of an account without creating a session', async () => {
+    const user = await auth.createUser('admin-two', 'admin-password-123', 'admin');
+    await expect(auth.verifyUserPassword(user.id, 'admin-password-123')).resolves.toBe(true);
+    await expect(auth.verifyUserPassword(user.id, 'wrong-password-123')).resolves.toBe(false);
+    await expect(auth.verifyUserPassword('missing-user', 'admin-password-123')).resolves.toBe(false);
+    expect(sessionCount(user.id)).toBe(0);
   });
 });

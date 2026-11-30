@@ -11,3 +11,4 @@
 - **Catch-up:** one current execution after downtime that records missed scheduled occurrences without claiming to recreate those historical recovery points.
 - **Incident:** a persisted transition such as first failure, recovery, exhausted retries, missed start, stale protection or excessive running time.
 - **Notification outbox:** durable notification intent and delivery evidence. Delivery is at least once; a crash after provider acceptance can produce a duplicate.
+- **Archived:** a schedule, connection or storage target that run history still references, hidden and inactive instead of deleted so its runs stay listed and downloadable. Archiving needs the typed name; it never deletes runs or backup files.

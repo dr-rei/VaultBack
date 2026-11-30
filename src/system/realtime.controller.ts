@@ -15,14 +15,15 @@ export class RealtimeController {
     this.realtime.setSessionValidator(token => this.auth.getSession({cookies:{vb_session:token}} as any) || undefined);
     this.realtime.registerSnapshotProvider('sessions', context => this.auth.listActiveSessions({ cookies: { vb_session: context.sessionToken }, query: { page: context.query.sessionPage || '1', pageSize: context.query.sessionPageSize || '25' } } as any));
     this.realtime.registerSnapshotProvider('rate_limit', context => this.system.listApiUsage({ page: context.query.ratePage || '1', pageSize: context.query.ratePageSize || '25' }));
-    this.realtime.registerSnapshotProvider('updates', () => this.system.updateInfo());
+    this.realtime.registerSnapshotProvider('updates', () => this.system.updateInfo(), 'shared');
   }
 
   @Get('events')
   @ApiOperation({ summary: 'Open the authenticated server-sent event stream.' })
   @ApiEventStreamResponse()
   events(@Req() request: FastifyRequest, @Res() reply: FastifyReply) {
-    const session = this.auth.requireSession(request);
+    // Streams are tied to the browser session cookie (revocation and sign-out close them), so API tokens cannot open one.
+    const session = this.auth.requireSession(request, false, { browserOnly: true });
     const rawTopics = String((request as any).query?.topics || '').split(',').map(value => value.trim()).filter(Boolean);
     const requestQuery = (request as any).query || {};
     const query = Object.fromEntries(Object.entries(requestQuery).map(([key, value]) => [key, String(value ?? '')]));

@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Post, Req } from '@nestjs/common';
+import { Audited } from '../common/audited.decorator';
 import { FastifyRequest } from 'fastify';
 import path from 'node:path';
 import { AuthService } from '../auth/auth.service';
@@ -17,6 +18,7 @@ export class AssetCacheController {
   }
 
   @Post()
+  @Audited('settings.cache.update')
   save(@Req() request: FastifyRequest, @Body() body: AssetCacheSettingsDto) {
     const session = this.auth.requireAdmin(request);
     this.cache.saveConfig(body);

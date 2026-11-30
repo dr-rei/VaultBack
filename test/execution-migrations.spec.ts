@@ -67,7 +67,7 @@ describe('execution persistence migration', () => {
       store.db.prepare('INSERT INTO app_settings VALUES (?,?)').run('after', 'kept');
     });
     expect(persist).toHaveBeenCalledTimes(1);
-    expect(store.db.prepare('SELECT key FROM app_settings ORDER BY key').all()).toEqual([{ key: 'after' }, { key: 'outer' }]);
+    expect(store.db.prepare("SELECT key FROM app_settings WHERE key <> 'audit_chain_key' ORDER BY key").all()).toEqual([{ key: 'after' }, { key: 'outer' }]);
   });
   it('rejects async functions before invocation and returned thenables at every depth', async () => {
     let invoked = false;
@@ -84,13 +84,13 @@ describe('execution persistence migration', () => {
     expect(() => store.db.transaction(() => Promise.resolve())).toThrow('synchronous');
     await Promise.resolve();
     expect(invoked).toBe(false);
-    expect(store.db.prepare('SELECT key FROM app_settings').all()).toEqual([{ key: 'outer' }]);
+    expect(store.db.prepare("SELECT key FROM app_settings WHERE key <> 'audit_chain_key'").all()).toEqual([{ key: 'outer' }]);
   });
   it('persists a grouped transaction once and rolls back thrown work', () => {
     const persist = jest.spyOn(store.db, 'persist');
     store.db.transaction(() => { store.db.prepare('INSERT INTO app_settings VALUES (?,?)').run('one','1'); store.db.prepare('INSERT INTO app_settings VALUES (?,?)').run('two','2'); });
     expect(persist).toHaveBeenCalledTimes(1);
     expect(() => store.db.transaction(() => { store.db.exec("DELETE FROM app_settings"); throw new Error('stop'); })).toThrow('stop');
-    expect(store.db.prepare('SELECT * FROM app_settings').all()).toHaveLength(2);
+    expect(store.db.prepare("SELECT * FROM app_settings WHERE key <> 'audit_chain_key'").all()).toHaveLength(2);
   });
 });

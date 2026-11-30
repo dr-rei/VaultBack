@@ -85,7 +85,7 @@ try {
 
   console.log(`Administrator account selected: ${admin.username}`);
   console.log(`Database: ${dbFile}`);
-  console.log('All existing sessions will be logged out. Connections, schedules, storage, and backups will remain unchanged.');
+  console.log('All existing sessions will be logged out and two-factor authentication for this administrator will be turned off. Connections, schedules, storage, and backups will remain unchanged.');
   if (!force && (await ask('Type RESET ADMIN to continue: ')) !== 'RESET ADMIN') {
     console.log('Cancelled.');
     process.exit(0);
@@ -94,6 +94,15 @@ try {
   const hash = await bcrypt.hash(password, 12);
   db.run('UPDATE users SET username = ?, password_hash = ?, role = ?, last_login_at = NULL WHERE id = ?', [username, hash, 'admin', admin.id]);
   db.run('DELETE FROM sessions');
+  // A lost authenticator is a common reason for this reset: clear the administrator's two-factor enrolment too.
+  const userColumns = new Set((db.exec('PRAGMA table_info(users)')[0]?.values || []).map(row => row[1]));
+  if (userColumns.has('mfa_secret_enc')) db.run('UPDATE users SET mfa_secret_enc = NULL, mfa_enabled_at = NULL, mfa_last_step = NULL, mfa_pending_secret_enc = NULL, mfa_pending_created_at = NULL WHERE id = ?', [admin.id]);
+  if (firstRow(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mfa_recovery_codes'")) db.run('DELETE FROM mfa_recovery_codes WHERE user_id = ?', [admin.id]);
+  // Repeated failed logins (for example someone guessing the password) can keep the account locked; the reset must clear that lock,
+  // otherwise the administrator still cannot sign in with the new password.
+  if (userColumns.has('locked_until')) db.run('UPDATE users SET failed_login_count = 0, last_failed_login_at = NULL, locked_until = NULL WHERE id = ?', [admin.id]);
+  // API tokens made with the old credentials stay usable otherwise, as they would after a normal password change.
+  if (firstRow(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'api_tokens'")) db.run("UPDATE api_tokens SET revoked_at = ?, revoked_by = NULL, revoked_reason = 'password_changed' WHERE user_id = ? AND revoked_at IS NULL", [new Date().toISOString(), admin.id]);
   fs.writeFileSync(dbFile, Buffer.from(db.export()), { mode: 0o600 });
   console.log(`Administrator credentials updated. Log in as "${username}" after restarting the app.`);
 } finally {

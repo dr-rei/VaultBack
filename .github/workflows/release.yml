@@ -62,6 +62,17 @@ jobs:
             --artifact "linux-x64=$archive" \
             --artifact "win32-x64=release/VaultBack-${GITHUB_REF_NAME#v}-win32-x64.tar.gz"
 
+      - name: Sign update manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::error title=Missing signing key::Repository secret UPDATE_SIGNING_KEY is not set. Releases are not published with an unsigned update manifest."
+            exit 1
+          fi
+          node scripts/sign-release-manifest.mjs --manifest release/latest.json --output release/latest.json.sig
+
       - name: Create release notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -85,6 +96,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             release/VaultBack-*.tar.gz \
             release/latest.json \
+            release/latest.json.sig \
             --notes-file release/RELEASE_NOTES.md \
             --title "VaultBack $GITHUB_REF_NAME" \
             --latest

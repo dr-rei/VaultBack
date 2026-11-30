@@ -2,6 +2,14 @@
 
 Recovery Assurance turns “the backup job succeeded” into evidence that a database can actually be recovered.
 
+## Evidence recorded at backup time
+
+- **Archive verified** (`passed`): the artifact decrypted and decompressed, every SQL file contains the dump client's end-of-dump marker, and every ZIP entry matched its CRC-32 and size. Only these runs count toward verified freshness.
+- **Header readable** (`header-readable`): the SQL header is readable but an end-of-dump marker is missing, so the dump may be incomplete. The run is labelled **Unverified** and does not count as protection.
+- **Remote copy check**: after upload, the stored copy's size is compared with the local artifact, plus a checksum where the provider offers one (SHA-256 for local folders, provider-checked Content-MD5 for S3, MD5 for Google Drive, SHA-256 or SHA-1 for OneDrive when reported). FTP and WebDAV are checked by size only. A mismatch fails the pair.
+
+None of these prove that a restore works; only a restore rehearsal does.
+
 ## Restore rehearsals
 
 1. Open **Recovery assurance** and choose **Add restore test**.
@@ -17,7 +25,9 @@ The first implementation supports single-database “restore as new name” veri
 
 ## Policy findings
 
-The policy center flags missing successful backups, stale recovery points, schedules without a restore rehearsal, and storage targets without provider-enforced immutability evidence. Local disk, FTP, WebDAV, Google Drive, and OneDrive are not described as immutable merely because they are remote or encrypted. VaultBack supports S3-compatible Object Lock: create the bucket with Object Lock enabled, configure an S3 target with **Require provider-enforced Object Lock**, then run its health check. VaultBack uploads with COMPLIANCE retention and skips deletion during rotation. A successful configuration test is required before the policy treats it as verified.
+The policy center flags missing successful backups, stale recovery points, schedules without a restore rehearsal, and storage targets without provider-enforced immutability evidence. Local disk, FTP, WebDAV, Google Drive, and OneDrive are not described as immutable merely because they are remote or encrypted. VaultBack supports S3-compatible Object Lock: create the bucket with Object Lock enabled, configure an S3 target with **Require provider-enforced Object Lock**, then run its health check. VaultBack uploads with COMPLIANCE retention and never sends a delete request to an Object Lock target; each run that would have rotated older backups carries a retention-skipped warning instead. A successful configuration test is required before the policy treats it as verified, and changing the target's configuration clears that result until the next health check.
+
+Only a restore test that **passed** proves a recovery point. A test that ended with a warning (for example a scratch database that could not be dropped) keeps the "Latest recovery point has not been proven" finding and adds a cleanup finding; resolve the warning and run the test again.
 
 ## Scheduled point-in-time recovery
 

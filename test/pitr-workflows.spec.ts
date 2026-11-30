@@ -25,7 +25,7 @@ describe('PITR and restore safety workflows', () => {
     process.env.DATA_DIR = dataDir;
     store = new DatabaseService();
     await store.onModuleInit();
-    storage = { get: jest.fn(id => ({ id })), download: jest.fn(), rotate: jest.fn(), immutabilityStatus: jest.fn(() => ({ providerEnforced: false, configured: false, message: 'Not enabled' })) };
+    storage = { get: jest.fn(id => ({ id })), download: jest.fn(), removeArtifact: jest.fn(), immutabilityStatus: jest.fn(() => ({ providerEnforced: false, configured: false, message: 'Not enabled' })) };
     backups = new BackupService(store, storage, {} as any, {} as any);
     store.db.prepare('INSERT INTO database_connections (id,name,engine,host,port,username,password_enc,database_name,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
       .run('connection', 'Source', 'mysql', '127.0.0.1', 3306, 'tester', store.encrypt(''), 'sample', store.now());
@@ -155,10 +155,13 @@ describe('PITR and restore safety workflows', () => {
     store.db.prepare(`INSERT INTO backup_runs (id,job_id,status,started_at,filename,storage_target_id,database_connection_id,database_names,database_scope,backup_layout,backup_objects,expected_objects,compression,backup_encryption,insert_mode,connection_engine,sha256)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run('run-hash', job.id, 'success', store.now(), 'backup.sql', 'storage', 'connection', '["sample"]', 'selected', 'single', '{}', '{"sample":["items"]}', 'none', 'none', 'extended', 'mysql', '0'.repeat(64));
     const restoreSql = jest.spyOn(backups as any, 'restoreSql');
+    jest.spyOn(backups as any, 'withNativeDatabaseConnection').mockImplementation(async (_connection: any, action: any) => action({ query: async () => [[{ Database: 'sample' }]] }));
+    const executeMysql = jest.spyOn(backups as any, 'executeMysql').mockResolvedValue(undefined);
 
-    await expect(backups.restoreRun('run-hash', { connectionId: 'connection', mode: 'overwrite', overwriteConfirmed: true }))
+    await expect(backups.restoreRun('run-hash', { connectionId: 'connection', mode: 'new', databaseName: 'sample_copy' }))
       .rejects.toThrow(/SHA-256 verification failed/);
     expect(restoreSql).not.toHaveBeenCalled();
+    expect(executeMysql).not.toHaveBeenCalled();
   });
 
   it('requires and verifies every recorded table or view object after restore', async () => {
@@ -231,12 +234,15 @@ describe('PITR and restore safety workflows', () => {
     const restoreSql = jest.spyOn(backups as any, 'restoreSql').mockResolvedValue(undefined);
     const verifyRestore = jest.spyOn(backups as any, 'verifyRestore').mockResolvedValue({ status: 'passed', message: 'Verified', details: {} });
 
-    await backups.restoreRun('run-restore-verify', { connectionId: 'connection', mode: 'overwrite', overwriteConfirmed: true, verifyAfterRestore: false });
+    jest.spyOn(backups as any, 'withNativeDatabaseConnection').mockImplementation(async (_connection: any, action: any) => action({ query: async () => [[{ Database: 'sample' }]] }));
+    jest.spyOn(backups as any, 'executeMysql').mockResolvedValue(undefined);
+
+    await backups.restoreRun('run-restore-verify', { connectionId: 'connection', mode: 'new', databaseName: 'sample_copy', verifyAfterRestore: false });
 
     expect(restoreSql).toHaveBeenCalledTimes(1);
     expect(restoreSql.mock.calls[0][1]).not.toBe(file);
     expect(fs.existsSync(restoreSql.mock.calls[0][1] as string)).toBe(false);
-    expect(verifyRestore).toHaveBeenCalledWith(expect.anything(), ['sample'], { sample: ['items'] });
+    expect(verifyRestore).toHaveBeenCalledWith(expect.anything(), ['sample_copy'], { sample_copy: ['items'] });
   });
 
   it('keeps staged-download cleanup failures in PITR rehearsal evidence', async () => {

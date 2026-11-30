@@ -1,6 +1,7 @@
 (function (root) {
   const settingsSections = [
     { id: 'general', name: 'General', detail: 'Runtime mode and application storage capacity.', admin: false },
+    { id: 'security', name: 'Security', detail: 'Two-factor authentication and API tokens for your own account.', admin: false },
     { id: 'notifications', name: 'Notifications', detail: 'Delivery providers, escalation events, and notification evidence.', admin: true },
     { id: 'execution', name: 'Backup execution', detail: 'Source groups, aliases, and concurrent backup limits.', admin: true },
     { id: 'cache', name: 'Cloudflare cache', detail: 'Versioned public assets and copyable Cloudflare cache rules.', admin: true },
@@ -12,12 +13,15 @@
   const settingsPanelGroups = {
     'environment-panel': 'general',
     'capacity-panel': 'general',
+    'mfa-panel': 'security',
+    'api-tokens-panel': 'security',
     'notification-panel': 'notifications',
     'notification-escalation-panel': 'notifications',
     'notification-deliveries-panel': 'notifications',
     'source-groups-panel': 'execution',
     'cache-settings-panel': 'cache',
     'migration-panel': 'maintenance',
+    'encryption-keys-panel': 'maintenance',
     'artifact-reconcile-panel': 'maintenance',
     'dependency-tools-panel': 'maintenance',
     'update-panel': 'maintenance',
@@ -259,9 +263,316 @@
     });
   }
 
+  // Administrators without two-factor authentication see a persistent prompt; when MFA_REQUIRED_FOR_ADMINS
+  // is on, administrator actions stay blocked on the server until they enrol.
+  function mfaPrompt(me) {
+    if (!me || me.role !== 'admin' || me.mfaEnabled) return null;
+    if (me.mfaEnrolmentRequired) return { level: 'required', title: 'Set up two-factor authentication to continue', message: 'This server requires two-factor authentication for administrators. Administrator actions stay blocked until you enrol under Settings, Security.' };
+    return { level: 'warning', title: 'Protect your administrator account with two-factor authentication', message: 'Anyone with your password can sign in today. Add an authenticator app under Settings, Security.' };
+  }
+
+  function renderMfaBanner(me) {
+    const banner = document.getElementById('mfa-banner');
+    if (!banner) return;
+    const prompt = mfaPrompt(me);
+    banner.classList.toggle('hidden', !prompt);
+    banner.innerHTML = prompt
+      ? `<div class="callout mfa-prompt ${prompt.level === 'required' ? 'encryption-warning' : ''}" role="${prompt.level === 'required' ? 'alert' : 'status'}"><b>${esc(prompt.title)}</b><br>${esc(prompt.message)}<div class="form-actions"><a class="secondary" href="/settings?section=security" data-mfa-open-settings>Set up two-factor authentication</a></div></div>`
+      : '';
+    banner.querySelector('[data-mfa-open-settings]')?.addEventListener('click', event => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      window.history.pushState({ view: 'settings', section: 'security' }, '', '/settings?section=security');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+  }
+
+  // The audit integrity label comes only from the server's chain verification; the browser never computes it.
+  function auditIntegritySummary(report) {
+    if (!report || typeof report !== 'object') return { tone: 'neutral', label: 'Integrity not checked', detail: 'The server did not return a chain verification.' };
+    const preChain = Number(report.preChainRows || 0);
+    const preChainNote = preChain ? ` ${preChain} older event${preChain === 1 ? '' : 's'} from before the chain started are covered by one digest; their history before the upgrade cannot be proven.` : '';
+    if (report.status === 'intact') return { tone: 'positive', label: 'Chain intact', detail: `${Number(report.chainedRows || 0)} chained event${Number(report.chainedRows) === 1 ? '' : 's'} verified by the server.${preChainNote}` };
+    const broken = report.firstBroken || {};
+    const where = broken.sequence ? `event #${broken.sequence}${broken.action ? ` (${broken.action})` : ''}` : 'the chain start';
+    return { tone: 'danger', label: 'Chain broken', detail: `First broken link at ${where}: ${broken.message || broken.reason || 'unknown reason'}` };
+  }
+
+  // Builds the export request; dates are YYYY-MM-DD from date inputs and may be empty.
+  function auditExportUrl(format, from, to) {
+    const params = new URLSearchParams({ format: format === 'csv' ? 'csv' : 'json' });
+    if (from) params.set('from', String(from));
+    if (to) params.set('to', String(to));
+    return `/api/settings/audit/export?${params.toString()}`;
+  }
+
+  let mfaState = null;
+  let mfaEnrolment = null;
+  let mfaRecoveryCodes = null;
+
+  function mfaField(id, label, type, extra = '') {
+    return `<div class="field"><label for="${id}">${label}</label><input id="${id}" type="${type}" ${extra} /></div>`;
+  }
+
+  function renderMfaPanel() {
+    const content = document.getElementById('mfa-content');
+    const badge = document.getElementById('mfa-state-badge');
+    if (!content) return;
+    if (badge) {
+      badge.textContent = mfaState ? (mfaState.enabled ? 'On' : 'Off') : 'Checking';
+      badge.className = `tag ${mfaState?.enabled ? 'tag-success' : ''}`.trim();
+    }
+    if (!mfaState) { content.innerHTML = '<p class="empty">Loading two-factor status…</p>'; return; }
+    if (mfaRecoveryCodes) {
+      content.innerHTML = `<div class="callout" role="status"><b>Two-factor authentication is on.</b> Save these recovery codes now. Each one works once if you lose your device, and they are not shown again.</div><ol class="mfa-recovery-codes">${mfaRecoveryCodes.map(code => `<li><code>${esc(code)}</code></li>`).join('')}</ol><div class="form-actions"><button type="button" class="secondary" data-mfa-action="copy-codes">Copy codes</button><button type="button" class="primary" data-mfa-action="codes-saved">I saved these codes</button></div>`;
+      return;
+    }
+    if (mfaState.enabled) {
+      content.innerHTML = `<p class="hint">Sign-in asks for a code from your authenticator app after your password. Enabled ${esc(typeof fmtDate === 'function' ? fmtDate(mfaState.enabledAt) : mfaState.enabledAt)}. Unused recovery codes: <b>${Number(mfaState.recoveryCodesRemaining || 0)}</b>.</p>${mfaState.recoveryCodesRemaining <= 2 ? '<div class="callout">Few recovery codes are left. Turn two-factor authentication off and on again to get a new set.</div>' : ''}<form id="mfa-disable-form" class="settings-form"><h4>Turn off two-factor authentication</h4><div class="form-grid">${mfaField('mfa-disable-password', 'Current password', 'password', 'autocomplete="current-password" required')}${mfaField('mfa-disable-code', 'Authenticator or recovery code', 'text', 'autocomplete="one-time-code" required maxlength="32"')}</div>${mfaState.required ? '<p class="hint">This server requires two-factor authentication for administrators. Administrator actions are blocked until you enrol again.</p>' : ''}<div class="form-actions"><button type="submit" class="secondary" id="mfa-disable-submit">Turn off</button></div></form>`;
+      return;
+    }
+    if (mfaEnrolment) {
+      content.innerHTML = `<ol class="guide-steps"><li><b>Add the account to your authenticator app</b><span>Enter this key manually (time-based, 6 digits, 30 seconds), or open the link on a device that has an authenticator app.</span></li></ol><div class="field"><label for="mfa-secret">Setup key</label><input id="mfa-secret" readonly value="${esc(mfaEnrolment.secret.replace(/(.{4})/g, '$1 ').trim())}" /></div><p class="hint">Account: <b>${esc(mfaEnrolment.account)}</b> · Issuer: <b>${esc(mfaEnrolment.issuer)}</b> · <a href="${esc(mfaEnrolment.otpauthUri)}">Open in authenticator app</a></p><form id="mfa-confirm-form" class="settings-form"><div class="form-grid">${mfaField('mfa-confirm-code', 'Code from the app', 'text', 'inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required')}</div><div class="form-actions"><button type="button" class="secondary" data-mfa-action="cancel-enrolment">Cancel</button><button type="submit" class="primary" id="mfa-confirm-submit">Turn on</button></div></form>`;
+      document.getElementById('mfa-confirm-code')?.focus();
+      return;
+    }
+    content.innerHTML = `<p class="hint">Two-factor authentication is off. After you turn it on, sign-in asks for a 6-digit code from an authenticator app after your password.</p>${mfaState.required ? '<div class="callout encryption-warning" role="alert">This server requires two-factor authentication for administrators.</div>' : ''}<form id="mfa-start-form" class="settings-form"><div class="form-grid">${mfaField('mfa-start-password', 'Current password', 'password', 'autocomplete="current-password" required')}</div><div class="form-actions"><button type="submit" class="primary" id="mfa-start-submit">Set up two-factor authentication</button></div></form>`;
+  }
+
+  async function loadMfaSettings() {
+    if (typeof window.api !== 'function') return;
+    try { mfaState = await window.api('/api/auth/mfa'); } catch (error) { mfaState = null; if (typeof window.toast === 'function') window.toast(error.message || 'Unable to load two-factor status', true); }
+    renderMfaPanel();
+  }
+
+  async function submitMfa(event) {
+    const form = event.target;
+    if (!form || !['mfa-start-form', 'mfa-confirm-form', 'mfa-disable-form'].includes(form.id)) return;
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const button = form.querySelector('button[type="submit"]');
+    const label = button?.textContent;
+    if (button) { button.disabled = true; button.textContent = 'Checking…'; }
+    try {
+      if (form.id === 'mfa-start-form') {
+        mfaEnrolment = await window.api('/api/auth/mfa/enrol', { method: 'POST', body: JSON.stringify({ password: document.getElementById('mfa-start-password').value }) });
+      } else if (form.id === 'mfa-confirm-form') {
+        const result = await window.api('/api/auth/mfa/confirm', { method: 'POST', body: JSON.stringify({ code: document.getElementById('mfa-confirm-code').value.replace(/\s/g, '') }) });
+        mfaEnrolment = null;
+        mfaRecoveryCodes = result.recoveryCodes || [];
+        mfaState = await window.api('/api/auth/mfa');
+        if (typeof window.toast === 'function') window.toast('Two-factor authentication is on');
+      } else {
+        await window.api('/api/auth/mfa/disable', { method: 'POST', body: JSON.stringify({ password: document.getElementById('mfa-disable-password').value, code: document.getElementById('mfa-disable-code').value }) });
+        mfaState = await window.api('/api/auth/mfa');
+        if (typeof window.toast === 'function') window.toast('Two-factor authentication is off');
+      }
+      renderMfaPanel();
+      if (typeof window.refreshMfaPrompt === 'function') void window.refreshMfaPrompt();
+    } catch (error) {
+      if (typeof window.toast === 'function') window.toast(error.message || 'Unable to continue', true);
+      if (button) { button.disabled = false; button.textContent = label; }
+    }
+  }
+
+  async function handleMfaAction(event) {
+    const button = event.target.closest('[data-mfa-action]');
+    if (!button) return;
+    const action = button.dataset.mfaAction;
+    if (action === 'cancel-enrolment') { mfaEnrolment = null; renderMfaPanel(); }
+    if (action === 'codes-saved') { mfaRecoveryCodes = null; renderMfaPanel(); }
+    if (action === 'copy-codes' && mfaRecoveryCodes) {
+      try { await navigator.clipboard.writeText(mfaRecoveryCodes.join('\n')); if (typeof window.toast === 'function') window.toast('Recovery codes copied'); }
+      catch { if (typeof window.toast === 'function') window.toast('Could not access the clipboard. Write the codes down instead.', true); }
+    }
+  }
+
+  function initializeMfaSettings() {
+    if (document.body.dataset.mfaSettingsBound) return;
+    const content = document.getElementById('mfa-content');
+    if (!content) return;
+    document.body.dataset.mfaSettingsBound = '1';
+    content.addEventListener('submit', event => void submitMfa(event));
+    content.addEventListener('click', event => void handleMfaAction(event));
+  }
+
+  // API tokens: created with the current password, shown once, listed and revoked here. The server enforces every rule;
+  // these helpers only decide what the panel offers.
+  const apiTokenScopeLabels = { read: 'Read: view only', operate: 'Operate: run backups and restores', admin: 'Admin: full administrator access' };
+  const apiTokenRevokedReasons = { password_changed: 'password changed', revoked: '' };
+  let apiTokenState = null;
+  let apiTokenCreated = null;
+
+  function apiTokenScopeLabel(scope) { return apiTokenScopeLabels[scope] || String(scope || ''); }
+
+  function apiTokenStatusBadge(item) {
+    if (item.status === 'active') return { label: 'Active', tone: 'tag-success' };
+    if (item.status === 'expired') return { label: 'Expired', tone: '' };
+    const reason = apiTokenRevokedReasons[item.revokedReason] || '';
+    return { label: reason ? `Revoked (${reason})` : 'Revoked', tone: 'tag-danger' };
+  }
+
+  // Owners revoke their own tokens; administrators revoke other users' tokens, another administrator's only as the first administrator.
+  function apiTokenCanRevoke(item, me) {
+    if (!item || item.status === 'revoked') return false;
+    if (item.isOwn) return true;
+    if (!me || me.role !== 'admin') return false;
+    return item.ownerRole !== 'admin' || Boolean(me.isPrimary);
+  }
+
+  function apiTokenDate(value) {
+    if (!value) return 'Never';
+    return typeof fmtDate === 'function' ? fmtDate(value) : String(value);
+  }
+
+  function renderApiTokensPanel() {
+    const content = document.getElementById('api-tokens-content');
+    if (!content) return;
+    if (!apiTokenState) { content.innerHTML = '<p class="empty">Loading API tokens…</p>'; return; }
+    const me = { role: typeof state === 'undefined' ? 'viewer' : state.role, isPrimary: typeof state !== 'undefined' && Boolean(state.isPrimary) };
+    const showOwner = me.role === 'admin';
+    const created = apiTokenCreated
+      ? `<div class="callout" role="status"><b>Token created. Copy it now: it is not shown again.</b><div class="field"><label for="api-token-value">${esc(apiTokenCreated.name)} (${esc(apiTokenScopeLabel(apiTokenCreated.scope))})</label><input id="api-token-value" readonly value="${esc(apiTokenCreated.token)}" /></div><div class="form-actions"><button type="button" class="secondary" data-api-token-action="copy">Copy token</button><button type="button" class="primary" data-api-token-action="dismiss">I stored the token</button></div></div>`
+      : '';
+    const rows = apiTokenState.items.map(item => {
+      const badge = apiTokenStatusBadge(item);
+      const revoke = apiTokenCanRevoke(item, me) ? `<button type="button" class="small-button danger" data-api-token-action="revoke" data-api-token-id="${esc(item.id)}" data-api-token-name="${esc(item.name)}">Revoke</button>` : '';
+      return `<tr><td><b>${esc(item.name)}</b><br><code>${esc(item.tokenPrefix)}…</code></td>${showOwner ? `<td>${esc(item.username)}</td>` : ''}<td>${esc(apiTokenScopeLabel(item.scope))}</td><td>${esc(apiTokenDate(item.createdAt))}</td><td>${esc(apiTokenDate(item.expiresAt))}</td><td>${esc(apiTokenDate(item.lastUsedAt))}${item.lastUsedIp ? `<br><small>${esc(item.lastUsedIp)}</small>` : ''}</td><td><span class="tag ${badge.tone}">${esc(badge.label)}</span></td><td>${revoke}</td></tr>`;
+    }).join('');
+    const table = apiTokenState.items.length
+      ? `<div class="table-wrap"><table><thead><tr><th scope="col">Name</th>${showOwner ? '<th scope="col">Owner</th>' : ''}<th scope="col">Scope</th><th scope="col">Created</th><th scope="col">Expires</th><th scope="col">Last used</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : '<p class="empty">No API tokens yet.</p>';
+    const scopes = apiTokenState.allowedScopes || [];
+    const maxDays = Number(apiTokenState.maxLifetimeDays || 90);
+    const form = `<form id="api-token-create-form" class="settings-form"><h4>Create a token</h4><p class="hint">Send it as <code>Authorization: Bearer vbt_…</code>. A token never has more access than your role, even if your role is lowered later. It cannot manage users, tokens or two-factor settings, or open the live event stream.</p><div class="form-grid">${mfaField('api-token-name', 'Name', 'text', 'maxlength="60" required autocomplete="off"')}<div class="field"><label for="api-token-scope">Scope</label><select id="api-token-scope" required>${scopes.map(scope => `<option value="${esc(scope)}">${esc(apiTokenScopeLabel(scope))}</option>`).join('')}</select></div>${mfaField('api-token-days', `Expires after (days, 1-${maxDays})`, 'number', `min="1" max="${maxDays}" value="${Math.min(30, maxDays)}" required`)}${mfaField('api-token-password', 'Current password', 'password', 'autocomplete="current-password" required')}</div><div class="form-actions"><button type="submit" class="primary" id="api-token-create-submit">Create token</button></div></form>`;
+    content.innerHTML = `${created}${table}${form}`;
+    if (apiTokenCreated) document.getElementById('api-token-value')?.select();
+  }
+
+  async function loadApiTokens() {
+    if (typeof window.api !== 'function') return;
+    try { apiTokenState = await window.api('/api/auth/tokens'); } catch (error) { apiTokenState = null; if (typeof window.toast === 'function') window.toast(error.message || 'Unable to load API tokens', true); }
+    renderApiTokensPanel();
+  }
+
+  async function submitApiToken(event) {
+    const form = event.target;
+    if (!form || form.id !== 'api-token-create-form') return;
+    event.preventDefault();
+    const button = document.getElementById('api-token-create-submit');
+    if (button) button.disabled = true;
+    try {
+      apiTokenCreated = await window.api('/api/auth/tokens', { method: 'POST', body: JSON.stringify({ name: document.getElementById('api-token-name').value, scope: document.getElementById('api-token-scope').value, expiresInDays: Number(document.getElementById('api-token-days').value), password: document.getElementById('api-token-password').value }) });
+      apiTokenState = await window.api('/api/auth/tokens');
+      renderApiTokensPanel();
+    } catch (error) {
+      if (typeof window.toast === 'function') window.toast(error.message || 'Unable to create the token', true);
+      if (button) button.disabled = false;
+    }
+  }
+
+  async function handleApiTokenAction(event) {
+    const button = event.target.closest('[data-api-token-action]');
+    if (!button) return;
+    const action = button.dataset.apiTokenAction;
+    if (action === 'dismiss') { apiTokenCreated = null; renderApiTokensPanel(); }
+    if (action === 'copy' && apiTokenCreated) {
+      try { await navigator.clipboard.writeText(apiTokenCreated.token); if (typeof window.toast === 'function') window.toast('Token copied'); }
+      catch { if (typeof window.toast === 'function') window.toast('Copy failed. Select the token and copy it manually.', true); }
+    }
+    if (action === 'revoke') {
+      const name = button.dataset.apiTokenName || 'this token';
+      const message = `Revoke ${name}? Clients using it stop working at once. This cannot be undone.`;
+      const confirmed = typeof appDialog === 'function' ? await appDialog({ title: 'Revoke API token', message, confirmText: 'Revoke', danger: true }) : window.confirm(message);
+      if (!confirmed) return;
+      button.disabled = true;
+      try {
+        await window.api(`/api/auth/tokens/${encodeURIComponent(button.dataset.apiTokenId)}/revoke`, { method: 'POST' });
+        if (typeof window.toast === 'function') window.toast('Token revoked');
+        await loadApiTokens();
+      } catch (error) {
+        if (typeof window.toast === 'function') window.toast(error.message || 'Unable to revoke the token', true);
+        button.disabled = false;
+      }
+    }
+  }
+
+  function initializeApiTokenSettings() {
+    if (document.body.dataset.apiTokenSettingsBound) return;
+    const content = document.getElementById('api-tokens-content');
+    if (!content) return;
+    document.body.dataset.apiTokenSettingsBound = '1';
+    content.addEventListener('submit', event => void submitApiToken(event));
+    content.addEventListener('click', event => void handleApiTokenAction(event));
+  }
+
+  // Encryption keys: key IDs and states only; the server never returns key values.
+  let encryptionKeyState = null;
+  const encryptionKeySources = { file: 'Keyring file', env: 'APP_ENCRYPTION_KEYS', legacy: 'Original key' };
+
+  function encryptionKeysMarkup(data, me) {
+    if (!data) return '<p class="empty">Encryption key status could not be loaded.</p>';
+    const date = value => value ? esc(new Date(value).toLocaleString()) : '—';
+    const check = data.check && data.check.status === 'error'
+      ? `<div class="callout encryption-warning" role="alert"><b>Encryption key problem</b><br>${esc(data.check.message)}</div>`
+      : `<p class="hint">${esc(data.check ? data.check.message : '')}${data.check && data.check.checkedRecords ? ` (${esc(data.check.checkedRecords)} values checked)` : ''}</p>`;
+    const rows = (data.keys || []).map(key => `<tr><td><code>${esc(key.kid)}</code>${key.original ? ' <small class="hint">original</small>' : ''}</td><td><span class="tag ${key.status === 'active' ? 'tag-success' : ''}">${key.status === 'active' ? 'Active' : 'Retired'}</span></td><td>${esc(encryptionKeySources[key.source] || key.source)}</td><td>${date(key.createdAt)}</td><td>${key.status === 'retired' ? date(key.retiredAt) : '—'}</td><td>${esc(key.records)}</td></tr>`).join('');
+    const table = `<div class="table-wrap"><table><caption class="sr-only">Encryption keys</caption><thead><tr><th scope="col">Key ID</th><th scope="col">State</th><th scope="col">Stored in</th><th scope="col">Created</th><th scope="col">Retired</th><th scope="col">Values</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    const last = data.lastRotation ? `<p class="hint">Last rotation: ${date(data.lastRotation.at)}${data.lastRotation.by ? ` by ${esc(data.lastRotation.by)}` : ''}.</p>` : '<p class="hint">The key has not been rotated yet.</p>';
+    const retiredNote = '<p class="hint">Retired keys only decrypt. Keep them until no retained backup file was encrypted with them: encrypted backup files cannot be re-encrypted and need the key they were written with.</p>';
+    const envNote = data.mode === 'env' ? '<p class="hint">Keys come from <code>APP_ENCRYPTION_KEYS</code>, so VaultBack does not generate one. To rotate, put a new key first in <code>APP_ENCRYPTION_KEYS</code>, keep the old keys after it, restart, then re-encrypt here.</p>' : '';
+    let form;
+    if (!me || !me.isPrimary) form = '<p class="hint">Only the first administrator can rotate the encryption key.</p>';
+    else form = `<form id="encryption-rotate-form" class="settings-form"><h4>${data.mode === 'env' ? 'Re-encrypt stored credentials' : 'Rotate the encryption key'}</h4><p class="hint">${data.mode === 'env' ? 'Re-encrypts every stored credential with the first key in APP_ENCRYPTION_KEYS.' : 'Generates a new key, makes it active and re-encrypts every stored credential in one step. The previous key stays in the keyring as retired.'} VaultBack copies the current key files to <code>key-backups/</code> in the data directory first. Back up that folder, the keyring and the database together afterwards: losing a key loses every credential encrypted with it.</p><div class="form-grid">${mfaField('encryption-rotate-password', 'Current password', 'password', 'autocomplete="current-password" required')}${mfaField('encryption-rotate-confirmation', 'Type ROTATE ENCRYPTION KEY to confirm', 'text', 'autocomplete="off" spellcheck="false" required placeholder="ROTATE ENCRYPTION KEY"')}</div><div class="form-actions"><button type="submit" class="primary" id="encryption-rotate-submit">${data.mode === 'env' ? 'Re-encrypt credentials' : 'Rotate key'}</button></div></form>`;
+    return `${check}${table}${last}${retiredNote}${envNote}${form}`;
+  }
+
+  function renderEncryptionKeysPanel() {
+    const content = document.getElementById('encryption-keys-content');
+    if (!content) return;
+    content.innerHTML = encryptionKeysMarkup(encryptionKeyState, { isPrimary: typeof state !== 'undefined' && Boolean(state.isPrimary) });
+  }
+
+  async function loadEncryptionKeys() {
+    if (typeof window.api !== 'function' || typeof state === 'undefined' || state.role !== 'admin') return;
+    try { encryptionKeyState = await window.api('/api/settings/encryption'); } catch (error) { encryptionKeyState = null; if (typeof window.toast === 'function') window.toast(error.message || 'Unable to load encryption keys', true); }
+    renderEncryptionKeysPanel();
+  }
+
+  async function submitEncryptionRotation(event) {
+    const form = event.target;
+    if (!form || form.id !== 'encryption-rotate-form') return;
+    event.preventDefault();
+    const confirmation = document.getElementById('encryption-rotate-confirmation').value.trim();
+    if (confirmation !== 'ROTATE ENCRYPTION KEY') { window.toast('Type ROTATE ENCRYPTION KEY to confirm', true); return; }
+    const button = document.getElementById('encryption-rotate-submit');
+    if (button) button.disabled = true;
+    try {
+      const result = await window.api('/api/settings/encryption/rotate', { method: 'POST', body: JSON.stringify({ currentPassword: document.getElementById('encryption-rotate-password').value, confirmation }) });
+      window.toast(`${result.message} Key files were backed up to ${result.backupDirectory}.`);
+      await loadEncryptionKeys();
+    } catch (error) {
+      window.toast(error.message || 'The encryption key was not rotated', true);
+      if (button) button.disabled = false;
+    }
+  }
+
+  function initializeEncryptionKeySettings() {
+    if (document.body.dataset.encryptionKeySettingsBound) return;
+    const content = document.getElementById('encryption-keys-content');
+    if (!content) return;
+    document.body.dataset.encryptionKeySettingsBound = '1';
+    content.addEventListener('submit', event => void submitEncryptionRotation(event));
+  }
+
   function activateSettingsSection(section) {
     initializeCacheSettings();
+    initializeMfaSettings();
+    initializeApiTokenSettings();
+    initializeEncryptionKeySettings();
     if (section === 'cache') void loadCacheSettings();
+    if (section === 'security') { void loadMfaSettings(); void loadApiTokens(); }
+    if (section === 'maintenance') void loadEncryptionKeys();
     if (typeof root.loadSettingsSection === 'function') void root.loadSettingsSection(section);
   }
 
@@ -270,8 +581,14 @@
   root.activateSettingsSection = activateSettingsSection;
   root.loadCacheSettings = loadCacheSettings;
   root.renderCacheSettings = renderCacheSettings;
+  root.renderMfaBanner = renderMfaBanner;
+  root.loadMfaSettings = loadMfaSettings;
+  root.loadApiTokens = loadApiTokens;
+  root.loadEncryptionKeys = loadEncryptionKeys;
+  root.auditIntegritySummary = auditIntegritySummary;
+  root.auditExportUrl = auditExportUrl;
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { settingsSectionFromUrl, settingsSections, settingsPanelGroups };
+    module.exports = { settingsSectionFromUrl, settingsSections, settingsPanelGroups, mfaPrompt, auditIntegritySummary, auditExportUrl, apiTokenStatusBadge, apiTokenCanRevoke, apiTokenScopeLabel, encryptionKeysMarkup };
   }
 })(typeof window === 'undefined' ? globalThis : window);

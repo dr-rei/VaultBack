@@ -18,7 +18,9 @@ export class ProtectionService {
 
   assess(now: Date): ProtectionAssessment[] {
     const db = this.database.db; const time = now.getTime(); const assessments: ProtectionAssessment[] = [];
-    for (const job of db.prepare('SELECT * FROM backup_jobs').all() as any[]) {
+    // Runs share a few recorded configurations; hash each distinct one once per assessment.
+    const matchCache = new Map<string, boolean>();
+    for (const job of db.prepare('SELECT * FROM backup_jobs WHERE archived_at IS NULL').all() as any[]) {
       const connections = db.prepare('SELECT connection_id,database_names FROM backup_job_connections WHERE job_id=?').all(job.id) as any[];
       const targets = db.prepare('SELECT storage_target_id,required FROM backup_job_storages WHERE job_id=?').all(job.id) as any[];
       if (!connections.length) connections.push({connection_id:job.database_connection_id,database_names:job.database_names});
@@ -34,16 +36,16 @@ export class ProtectionService {
           continue;
         }
         const pairs = db.prepare('SELECT p.*,e.scheduled_for,e.queued_at,e.trigger,e.status as execution_status FROM backup_execution_pairs p JOIN backup_executions e ON e.id=p.execution_id WHERE e.job_id=? AND p.connection_id=? AND p.storage_target_id=? AND p.fingerprint=? ORDER BY e.queued_at DESC').all(job.id,connection.connection_id,target.storage_target_id,fingerprint) as any[];
-        const runs = db.prepare('SELECT * FROM backup_runs WHERE job_id=? AND database_connection_id=? AND storage_target_id=? ORDER BY finished_at DESC').all(job.id,connection.connection_id,target.storage_target_id) as any[];
-        const matching = runs.filter(run => this.matches(run,fingerprint));
+        const runs = db.prepare('SELECT id,status,started_at,finished_at,verification_status,database_scope,database_names,backup_layout,backup_objects,insert_mode,compression,backup_encryption FROM backup_runs WHERE job_id=? AND database_connection_id=? AND storage_target_id=? ORDER BY finished_at DESC').all(job.id,connection.connection_id,target.storage_target_id) as any[];
+        const matching = runs.filter(run => this.matches(run,fingerprint,matchCache));
         const verified = matching.filter(run => run.status === 'success' && run.verification_status === 'passed' && Number.isFinite(Date.parse(run.finished_at)));
         let future = matching.some(run => Date.parse(run.finished_at) > time || Date.parse(run.started_at) > time) || pairs.some(pair => Date.parse(pair.queued_at) > time) || Date.parse(job.created_at) > time;
         const latest = verified.find(run => Date.parse(run.finished_at) <= time);
         const graceUntil = Date.parse(job.created_at) + job.max_verified_age_hours * 3600000;
-        // No history gets a full freshness window from schedule creation. A changed
-        // configuration gets no inherited clock or artificial grace from old runs.
+        // Only a pair with no history gets a freshness window from schedule creation.
+        // Any run or queued work ends the grace; a changed configuration inherits no clock.
         const hasHistory = runs.length > 0 || pairs.length > 0;
-        let freshnessStatus: ProtectionAssessment['freshnessStatus'] = latest ? (time - Date.parse(latest.finished_at) >= job.max_verified_age_hours * 3600000 ? 'stale' : 'fresh') : (!hasHistory || matching.length > 0 || pairs.length > 0) && time < graceUntil ? 'grace' : hasHistory && matching.length === 0 && pairs.length === 0 ? 'unknown' : 'stale';
+        let freshnessStatus: ProtectionAssessment['freshnessStatus'] = latest ? (time - Date.parse(latest.finished_at) >= job.max_verified_age_hours * 3600000 ? 'stale' : 'fresh') : !hasHistory && time < graceUntil ? 'grace' : hasHistory && matching.length === 0 && pairs.length === 0 ? 'unknown' : 'stale';
         const scheduled = pairs.filter(pair => pair.scheduled_for && ['scheduled','catchup'].includes(pair.trigger)).sort((a,b) => Date.parse(b.scheduled_for) - Date.parse(a.scheduled_for));
         const latestOccurrence = scheduled[0];
         const missed = latestOccurrence && !latestOccurrence.started_at && latestOccurrence.status === 'queued' && time - Date.parse(latestOccurrence.scheduled_for) >= job.missed_start_grace_minutes * 60000 ? latestOccurrence : null;
@@ -62,9 +64,16 @@ export class ProtectionService {
     return assessments;
   }
 
-  private matches(run: any, fingerprint: string): boolean {
+  private matches(run: any, fingerprint: string, cache?: Map<string, boolean>): boolean {
     const fields = ['database_scope','database_names','backup_layout','backup_objects','insert_mode','compression','backup_encryption'];
     if (fields.some(field => run[field] === null || run[field] === undefined)) return false;
+    const key = cache && JSON.stringify([fingerprint,...fields.map(field => run[field])]);
+    if (key && cache!.has(key)) return cache!.get(key)!;
+    const result = this.matchesUncached(run, fingerprint);
+    if (key) cache!.set(key, result);
+    return result;
+  }
+  private matchesUncached(run: any, fingerprint: string): boolean {
     try {
       const objects = JSON.parse(run.backup_objects);
       if (['views','routines','triggers','events'].some(key => typeof objects[key] !== 'boolean')) return false;

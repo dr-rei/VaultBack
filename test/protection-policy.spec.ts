@@ -57,6 +57,26 @@ describe('pair protection policy', () => {
     policy.evaluateIncidents(now); expect(database.db.prepare('SELECT * FROM protection_incidents').all()).toHaveLength(0);
     database.db.prepare('UPDATE backup_jobs SET enabled=1').run(); expect(policy.assess(now)[0].freshnessStatus).toBe('stale');
   });
+  it('grants freshness grace only to schedules without history and always shows its deadline', () => {
+    database.db.prepare('UPDATE backup_jobs SET created_at=?').run('2026-10-31T11:00:00Z');
+    const fresh = policy.assess(now);
+    expect(fresh.map(item => item.freshnessStatus)).toEqual(['grace','grace']);
+    for (const item of fresh) expect(item.evidence.graceUntil).toBe('2026-11-01T13:00:00.000Z');
+    // A failed, unverified run for the current configuration is history: no grace, and the pair is stale.
+    artifact('first-failed','s1','2026-10-31T11:30:00Z','failed');
+    const assessed = policy.assess(now);
+    expect(assessed[0]).toMatchObject({freshnessStatus:'stale',evidence:{graceUntil:null}});
+    // Queued work for the current configuration is history too.
+    queue.enqueue('j','manual',{userId:'admin'});
+    database.db.prepare('UPDATE backup_executions SET queued_at=?').run('2026-10-31T11:10:00Z');
+    expect(policy.assess(now)[1]).toMatchObject({freshnessStatus:'stale',evidence:{graceUntil:null}});
+    for (const item of policy.assess(now)) if (item.freshnessStatus === 'grace') expect(item.evidence.graceUntil).toEqual(expect.any(String));
+  });
+  it('indexes the per-pair run and pair lookups that every protection assessment runs', () => {
+    const plan = (sql: string, ...params: string[]) => (database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as any[]).map(row => row.detail).join(' | ');
+    expect(plan('SELECT * FROM backup_runs WHERE job_id=? AND database_connection_id=? AND storage_target_id=? ORDER BY finished_at DESC','j','c','s1')).toContain('idx_runs_job_conn_target_finished');
+    expect(plan('SELECT p.* FROM backup_execution_pairs p JOIN backup_executions e ON e.id=p.execution_id WHERE e.job_id=? AND p.connection_id=? AND p.storage_target_id=? AND p.fingerprint=?','j','c','s1','f')).toContain('idx_execution_pairs_identity');
+  });
   it('separates queued missed starts from running and retrying duration', () => {
     const execution = queue.enqueue('j','scheduled',null,'2026-10-31T10:00:00Z');
     database.db.prepare('UPDATE backup_executions SET queued_at=?').run('2026-10-31T10:00:00Z');

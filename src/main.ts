@@ -10,8 +10,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppModule } from './app.module';
-import { configuredEnvValue, isProductionEnvironment, rateLimitPerMinute } from './common/app-config';
+import { configuredEnvValue, isProductionEnvironment, rateLimitPerMinute, trustProxySetting } from './common/app-config';
+import { AUTH_RATE_LIMIT, EVENTS_RATE_LIMIT, rateLimitBucket } from './common/rate-limit-policy';
 import { EnvironmentExceptionFilter } from './common/environment-exception.filter';
+import { applyImportBodyLimit } from './common/import-body-limit';
+import { helmetContentSecurityPolicy } from './common/content-security-policy';
 import { SystemService } from './system/system.service';
 import { AuthService } from './auth/auth.service';
 import { AssetCacheService, buildVersionedAssetManifest, noStoreHeaders, rewriteVersionedAssetReferences, versionedAssetHeaders } from './system/asset-cache.service';
@@ -49,19 +52,35 @@ function tlsOptions(protocol: ApplicationProtocol) {
   return { cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) };
 }
 
+// A hop count trusts that many proxies nearest to VaultBack (the same rule Fastify applies to a number).
+function fastifyTrustProxy() {
+  const trust = trustProxySetting();
+  return typeof trust === 'number' ? (_address: string, hop: number) => hop < trust : trust;
+}
+
 async function bootstrap() {
   const protocol = configuredProtocol();
   const domains = allowedDomains();
   const tls = tlsOptions(protocol);
-  const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter({ logger: true, ...(tls ? { https: tls } : {}) }));
+  const app = await NestFactory.create<NestFastifyApplication>(AppModule, new FastifyAdapter({ logger: true, trustProxy: fastifyTrustProxy(), ...(tls ? { https: tls } : {}) }));
   const isProduction = isProductionEnvironment();
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true, disableErrorMessages: isProduction }));
   app.useGlobalFilters(new EnvironmentExceptionFilter(isProduction));
   await app.register(cookie);
-  await app.register(helmet, { contentSecurityPolicy: false });
+  await app.register(helmet, { contentSecurityPolicy: helmetContentSecurityPolicy() });
   const server = app.getHttpAdapter().getInstance();
   const system = app.get(SystemService);
   const auth = app.get(AuthService);
+  // Raise the body limit for the full import route only; this must run before Nest registers its routes in listen().
+  // Before the large body is read, require the primary administrator's session and CSRF token; the controller repeats every check.
+  applyImportBodyLimit(server, undefined, request => {
+    const session = auth.getSession(request);
+    if (!session) return { statusCode: 401, message: 'Login required' };
+    if (session.auth_type === 'api_token') return { statusCode: 403, message: 'This action needs a signed-in browser session; API tokens cannot use it.' };
+    if (request.headers?.['x-csrf-token'] !== session.csrf_token) return { statusCode: 401, message: 'CSRF validation failed' };
+    if (session.role !== 'admin' || !auth.isPrimaryUser(session.user_id)) return { statusCode: 403, message: 'Only the first administrator can import a full configuration' };
+    return null;
+  });
   const assetCache = app.get(AssetCacheService);
   server.addHook('onRequest', async (request, reply) => {
     if (!domains.includes(normalizeHost(request.headers?.host))) return reply.code(421).send({ message: 'Host not allowed' });
@@ -86,7 +105,7 @@ async function bootstrap() {
       const session = auth.getSession(request);
       if (!session || session.role !== 'admin') return reply.code(404).send({ message: 'Not found' });
     });
-    const swaggerConfig = new DocumentBuilder().setTitle('VaultBack API').setDescription('Administrator API documentation for VaultBack').setVersion(system.getAppVersion()).addCookieAuth('vb_session').build();
+    const swaggerConfig = new DocumentBuilder().setTitle('VaultBack API').setDescription('Administrator API documentation for VaultBack').setVersion(system.getAppVersion()).addCookieAuth('vb_session').addBearerAuth({ type: 'http', scheme: 'bearer', description: 'API token (vbt_...) created under Settings, Security' }).build();
     const document = SwaggerModule.createDocument(app, swaggerConfig);
     SwaggerModule.setup('api/docs', app, document, {
       jsonDocumentUrl: 'api/docs-json',
@@ -95,20 +114,22 @@ async function bootstrap() {
       swaggerOptions: { persistAuthorization: false }
     });
   }
-  if (isProduction) {
-    // Rate-limit API traffic without making normal frontend assets compete for
-    // the same bucket. Authentication gets its own stricter bucket because it
-    // is the highest-value brute-force target.
-    const apiRequestsPerMinute = rateLimitPerMinute();
+  {
+    // Rate-limit API traffic without making normal frontend assets compete for the same bucket.
+    // Login and setup use a stricter bucket in every environment because they are the highest-value
+    // brute-force target; unauthenticated event-stream attempts have their own bucket. The general API
+    // bucket applies in production only. Client addresses follow TRUST_PROXY (see app-config.ts).
     await app.register(rateLimit, { global: false });
-    const apiRateLimit = server.rateLimit({ max: apiRequestsPerMinute, timeWindow: '1 minute', groupId: 'api' });
-    const authRateLimit = server.rateLimit({ max: 10, timeWindow: '15 minutes', groupId: 'auth' });
+    const limiters = {
+      api: server.rateLimit({ max: rateLimitPerMinute(), timeWindow: '1 minute', groupId: 'api' }),
+      auth: server.rateLimit({ ...AUTH_RATE_LIMIT, groupId: 'auth' }),
+      events: server.rateLimit({ ...EVENTS_RATE_LIMIT, groupId: 'events' })
+    };
     server.addHook('onRequest', async (request, reply) => {
       const requestPath = String(request.url || '').split('?')[0];
-      if (!requestPath.startsWith('/api/')) return;
-      if (requestPath === '/api/events' && auth.getSession(request)) return;
-      const limiter = /^\/api\/auth\/(login|setup)$/.test(requestPath) || requestPath === '/api/events' ? authRateLimit : apiRateLimit;
-      return limiter.call(server, request, reply);
+      const bucket = rateLimitBucket(requestPath, () => Boolean(auth.getSession(request)), isProduction);
+      if (!bucket) return;
+      return limiters[bucket].call(server, request, reply);
     });
   }
   const publicRoot = path.resolve(process.cwd(), 'public');

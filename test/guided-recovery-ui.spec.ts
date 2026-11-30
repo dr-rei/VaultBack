@@ -6,30 +6,30 @@ function deferred() { let resolve!: (value: any) => void; const promise=new Prom
 function fixture() {
   const elements=new Map<string,any>();
   const element=(id:string)=>{id=id.replace(/^#/, '');if(!elements.has(id))elements.set(id,{innerHTML:'',value:'recovery',checked:true,disabled:false,isConnected:true,classList:{add:jest.fn(),remove:jest.fn(),toggle:jest.fn()},insertAdjacentHTML:jest.fn(),querySelector:()=>({focus:jest.fn()}),querySelectorAll:()=>[],contains:()=>false,focus:jest.fn(),getClientRects:()=>[{}],remove:jest.fn()});return elements.get(id);};
-  const api=jest.fn(),dialog=jest.fn(),timer=jest.fn();
-  const context=vm.createContext({api,appDialog:dialog,esc:String,fmtDate:String,toast:jest.fn(),setTimeout:timer,clearTimeout:jest.fn(),setView:jest.fn(),openRecoveryConnectionModal:jest.fn(),document:{body:element('body')},$:element,state:{role:'admin',pageData:{runs:[{id:'artifact',filename:'fixture.sql',databaseScope:'selected',databases:['fixture'],databaseConnectionId:'source'}]},connections:[{id:'source',name:'Production',host:'source',port:3306,engine:'mariadb'}],recoveryConnections:[]}});
+  const api=jest.fn(),dialog=jest.fn(),timer=jest.fn(),openDialog=jest.fn(),releaseDialog=jest.fn();
+  const context=vm.createContext({api,appDialog:dialog,openDialog,releaseDialog,esc:String,fmtDate:String,fmtBytes:(n:number)=>`${n} bytes`,toast:jest.fn(),setTimeout:timer,clearTimeout:jest.fn(),setView:jest.fn(),openRecoveryConnectionModal:jest.fn(),document:{body:element('body')},$:element,state:{role:'admin',pageData:{runs:[{id:'artifact',filename:'fixture.sql',databaseScope:'selected',databases:['fixture'],databaseConnectionId:'source'}]},connections:[{id:'source',name:'Production',host:'source',port:3306,engine:'mariadb'}],recoveryConnections:[]}});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/operations.js'),'utf8'),context);
   const app=fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8');
   vm.runInContext(app.slice(app.indexOf('function closeRestoreModal('),app.indexOf('function renderRuns()')),context);
-  return {api,dialog,timer,element,run:(code:string)=>vm.runInContext(code,context)};
+  return {api,dialog,timer,element,openDialog,releaseDialog,run:(code:string)=>vm.runInContext(code,context)};
 }
+const passedPreflight={passed:true,checks:[{id:'target',status:'pass',message:'fixture exists'}],targets:[],artifact:{checksum:'recorded',sha256:'ab'},freeSpace:{localBytes:10,requiredLocalBytes:1},safetyDump:{required:true,databases:['fixture'],keep:3},objects:{fixture:['items']}};
+async function passPreflight(f:any){f.api.mockResolvedValueOnce(passedPreflight);await f.element('restore-preflight-run').onclick();}
+const restoreCalls=(f:any)=>f.api.mock.calls.filter((call:any[])=>String(call[0]).endsWith('/restore'));
 describe('guided artifact recovery UI',()=>{
-  it('closes with Escape and returns focus to the opener',async()=>{
-    const f=fixture();f.api.mockResolvedValue([]);f.run("document.activeElement=$('opener')");
+  it('registers the guided dialog with the shared dialog manager and releases it on close',async()=>{
+    const f=fixture();f.api.mockResolvedValue([]);
     await f.run("openRestoreModal('artifact')");
-    const preventDefault=jest.fn(),stopPropagation=jest.fn();
-    f.element('restore-modal').onkeydown({key:'Escape',preventDefault,stopPropagation});
-    expect(preventDefault).toHaveBeenCalled();expect(stopPropagation).toHaveBeenCalled();
-    expect(f.element('restore-modal').remove).toHaveBeenCalled();expect(f.element('opener').focus).toHaveBeenCalled();
+    const modal=f.element('restore-modal');
+    expect(f.openDialog).toHaveBeenCalledWith(modal,expect.objectContaining({initialFocus:'.modal-close'}));
+    const options=f.openDialog.mock.calls[0][1];
+    options.onDismiss('escape');
+    expect(modal.remove).toHaveBeenCalled();expect(f.releaseDialog).toHaveBeenCalledWith(modal);
   });
-  it('traps forward and reverse Tab within the advanced restore dialog',()=>{
+  it('registers the advanced restore dialog with the shared dialog manager',()=>{
     const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
-    const first=f.element('first'),last=f.element('last'),modal=f.element('restore-modal');
-    modal.querySelectorAll=()=>[first,last];modal.contains=()=>true;
-    f.run("document.activeElement=$('last')");const forward=jest.fn();modal.onkeydown({key:'Tab',shiftKey:false,preventDefault:forward});
-    expect(forward).toHaveBeenCalled();expect(first.focus).toHaveBeenCalled();
-    f.run("document.activeElement=$('first')");const backward=jest.fn();modal.onkeydown({key:'Tab',shiftKey:true,preventDefault:backward});
-    expect(backward).toHaveBeenCalled();expect(last.focus).toHaveBeenCalled();
+    expect(f.openDialog).toHaveBeenCalledWith(f.element('restore-modal'),expect.objectContaining({initialFocus:'.modal-close'}));
+    f.run('closeRestoreModal()');expect(f.releaseDialog).toHaveBeenCalledWith(f.element('restore-modal'));
   });
   it('defaults to dedicated rehearsal and offers recovery configuration when absent',async()=>{
     const f=fixture();f.api.mockResolvedValue([]);await f.run("openRestoreModal('artifact')");
@@ -66,24 +66,90 @@ describe('guided artifact recovery UI',()=>{
     request.resolve({runId:'test'});await pending;
     expect(f.api).toHaveBeenCalledTimes(1);expect(f.timer).not.toHaveBeenCalled();
   });
+  it('pre-selects restore as a new name when the backup has one database',()=>{
+    const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
+    const html=f.element('modal-root').insertAdjacentHTML.mock.calls[0][1];
+    expect(html).toMatch(/<option value="new" selected>/);
+    expect(html).not.toMatch(/<option value="overwrite" selected>/);
+    expect(html).toContain('id="restore-confirm-name"');
+    expect(html).not.toContain('id="restore-confirm"');
+  });
   it('never treats an old checked warning as production restore confirmation',async()=>{
     const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
-    f.element('restore-mode').value='overwrite';f.element('restore-database-name').value='';
-    f.dialog.mockResolvedValue(false);await f.element('restore-submit').onclick();
+    f.element('restore-mode').value='overwrite';f.element('restore-confirm-name').value='fixture';f.element('restore-connection').value='staging';
+    await passPreflight(f);f.dialog.mockResolvedValue(false);await f.element('restore-submit').onclick();
     expect(f.dialog).toHaveBeenCalledWith(expect.objectContaining({title:'Confirm production restore',danger:true}));
-    expect(f.api).not.toHaveBeenCalled();
+    expect(restoreCalls(f)).toEqual([]);
+  });
+  it('requires the typed target database name before an overwrite',async()=>{
+    const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
+    f.element('restore-mode').value='overwrite';f.element('restore-confirm-name').value='wrong';
+    await f.element('restore-submit').onclick();
+    expect(f.run('toast').mock.calls.at(-1)).toEqual([expect.stringContaining('Type fixture'),true]);
+    expect(f.dialog).not.toHaveBeenCalled();expect(f.api).not.toHaveBeenCalled();
+  });
+  it('refuses an overwrite of the source connection before asking',async()=>{
+    const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
+    f.element('restore-mode').value='overwrite';f.element('restore-confirm-name').value='fixture';f.element('restore-connection').value='source';
+    await f.element('restore-submit').onclick();
+    expect(f.run('toast').mock.calls.at(-1)).toEqual([expect.stringContaining('source database'),true]);
+    expect(f.dialog).not.toHaveBeenCalled();expect(f.api).not.toHaveBeenCalled();
+  });
+  it('sends the typed target name with an overwrite request',async()=>{
+    const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
+    f.element('restore-mode').value='overwrite';f.element('restore-confirm-name').value=' fixture ';f.element('restore-connection').value='staging';
+    await passPreflight(f);f.dialog.mockResolvedValue(true);f.api.mockResolvedValue({message:'Restored'});await f.element('restore-submit').onclick();
+    expect(JSON.parse(restoreCalls(f)[0][1].body)).toEqual({connectionId:'staging',mode:'overwrite',confirmDatabaseName:'fixture'});
   });
   it('does not submit production restore if its dialog was dismissed during confirmation',async()=>{
     const f=fixture(),confirmation=deferred();f.run("openAdvancedRestoreModal('artifact')");
-    f.element('restore-mode').value='overwrite';f.element('restore-database-name').value='';
-    f.dialog.mockReturnValue(confirmation.promise);const pending=f.element('restore-submit').onclick();f.run('closeRestoreModal()');confirmation.resolve(true);await pending;
-    expect(f.api).not.toHaveBeenCalled();
+    f.element('restore-mode').value='overwrite';f.element('restore-confirm-name').value='fixture';f.element('restore-connection').value='staging';
+    await passPreflight(f);f.dialog.mockReturnValue(confirmation.promise);const pending=f.element('restore-submit').onclick();f.run('closeRestoreModal()');confirmation.resolve(true);await pending;
+    expect(f.dialog).toHaveBeenCalled();expect(restoreCalls(f)).toEqual([]);
   });
   it('submits only the explicitly confirmed production destination and mode',async()=>{
     const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
     f.element('restore-mode').value='new';f.element('restore-database-name').value='recovered_copy';f.element('restore-connection').value='source';
-    f.dialog.mockResolvedValue(true);f.api.mockResolvedValue({message:'Restored'});await f.element('restore-submit').onclick();
-    expect(f.api.mock.calls[0][0]).toBe('/api/runs/artifact/restore');
-    expect(JSON.parse(f.api.mock.calls[0][1].body)).toEqual({connectionId:'source',mode:'new',databaseName:'recovered_copy',overwriteConfirmed:true});
+    await passPreflight(f);f.dialog.mockResolvedValue(true);f.api.mockResolvedValue({message:'Restored'});await f.element('restore-submit').onclick();
+    expect(f.api.mock.calls[0][0]).toBe('/api/runs/artifact/restore/preflight');
+    expect(JSON.parse(f.api.mock.calls[0][1].body)).toEqual({connectionId:'source',mode:'new',databaseName:'recovered_copy'});
+    expect(f.api.mock.calls[1][0]).toBe('/api/runs/artifact/restore');
+    expect(JSON.parse(f.api.mock.calls[1][1].body)).toEqual({connectionId:'source',mode:'new',databaseName:'recovered_copy'});
+  });
+  it('keeps the restore button disabled until the preflight passes',async()=>{
+    const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
+    const html=f.element('modal-root').insertAdjacentHTML.mock.calls[0][1];
+    expect(html).toMatch(/id="restore-submit" disabled/);
+    f.element('restore-mode').value='overwrite';f.element('restore-confirm-name').value='fixture';f.element('restore-connection').value='staging';
+    await f.element('restore-submit').onclick();
+    expect(f.run('toast').mock.calls.at(-1)).toEqual([expect.stringContaining('Run the preflight'),true]);
+    expect(f.dialog).not.toHaveBeenCalled();expect(f.api).not.toHaveBeenCalled();
+    await passPreflight(f);
+    expect(f.api.mock.calls[0][0]).toBe('/api/runs/artifact/restore/preflight');
+    expect(JSON.parse(f.api.mock.calls[0][1].body)).toEqual({connectionId:'staging',mode:'overwrite'});
+    expect(f.element('restore-submit').disabled).toBe(false);
+    expect(f.element('restore-preflight').innerHTML).toContain('Restore preflight passed');
+    expect(f.element('restore-preflight').innerHTML).toContain('will be dumped and verified before the overwrite starts');
+  });
+  it('shows a failed preflight and keeps restore disabled',async()=>{
+    const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
+    f.element('restore-mode').value='new';f.element('restore-database-name').value='fixture';f.element('restore-connection').value='staging';
+    f.api.mockResolvedValueOnce({passed:false,checks:[{id:'target',status:'fail',message:'Database fixture already exists on Staging.'}],targets:[{database:'fixture',exists:true,sizeBytes:2048,tables:3,views:0,routines:0,triggers:0,events:0}],artifact:{checksum:'recorded'},freeSpace:{localBytes:null},safetyDump:{required:false},objects:{}});
+    await f.element('restore-preflight-run').onclick();
+    expect(f.element('restore-submit').disabled).toBe(true);
+    expect(f.element('restore-preflight').innerHTML).toContain('Restore preflight failed');
+    expect(f.element('restore-preflight').innerHTML).toContain('already exists on Staging');
+    expect(f.element('restore-preflight').innerHTML).toContain('2048 bytes');
+    f.dialog.mockResolvedValue(true);await f.element('restore-submit').onclick();
+    expect(f.dialog).not.toHaveBeenCalled();expect(restoreCalls(f)).toEqual([]);
+  });
+  it('requires a new preflight after the destination changes',async()=>{
+    const f=fixture();f.run("openAdvancedRestoreModal('artifact')");
+    f.element('restore-mode').value='overwrite';f.element('restore-confirm-name').value='fixture';f.element('restore-connection').value='staging';
+    await passPreflight(f);
+    f.element('restore-connection').value='other';f.element('restore-connection').onchange();
+    expect(f.element('restore-submit').disabled).toBe(true);
+    f.dialog.mockResolvedValue(true);await f.element('restore-submit').onclick();
+    expect(f.dialog).not.toHaveBeenCalled();expect(restoreCalls(f)).toEqual([]);
   });
 });

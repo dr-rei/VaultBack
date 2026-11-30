@@ -42,3 +42,142 @@ jobs:
           node --check public/operations.js
           node --check public/settings.js
           node --check public/live.js
+
+      - name: Check theme token contrast
+        run: npm run check:contrast
+
+  integration:
+    name: Integration (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Containers are started with docker run because GitHub service containers cannot pass
+          # server options, and both servers need binary logging (MariaDB has it off by default).
+          - engine: mysql
+            image: mysql:8.0
+            password_env: MYSQL_ROOT_PASSWORD
+            # Native password auth: the dump client connects without TLS (ssl off on the connection).
+            server_args: --default-authentication-plugin=mysql_native_password --log-bin=binlog --binlog-format=ROW --server-id=1
+          - engine: mariadb
+            image: mariadb:11
+            password_env: MARIADB_ROOT_PASSWORD
+            server_args: --log-bin=binlog --binlog-format=ROW --server-id=1
+    env:
+      # Fail instead of skipping when the server, alias port or binary logging is missing.
+      VB_IT_STRICT: 'true'
+      VB_IT_ENGINE_PREFIX: ${{ matrix.engine == 'mysql' && 'VB_IT_MYSQL' || 'VB_IT_MARIADB' }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start ${{ matrix.image }} with binary logging
+        run: |
+          # Port 13307 reaches the same server under a second identity, so the suite can run an
+          # overwrite restore (VaultBack refuses to overwrite the source server it backed up).
+          docker run -d --name vbit-db -p 13306:3306 -p 13307:3306 \
+            -e ${{ matrix.password_env }}=vbit-root-pass \
+            ${{ matrix.image }} ${{ matrix.server_args }}
+
+      - name: Cache MariaDB client pack
+        if: matrix.engine == 'mariadb'
+        uses: actions/cache@v4
+        with:
+          path: tools/mariadb/linux-x64
+          key: mariadb-client-pack-linux-x64-${{ hashFiles('src/backup/tool-installer.service.ts') }}
+
+      - name: Install client tools under tools/
+        run: bash scripts/setup-ci-tools.sh ${{ matrix.engine }}
+
+      - name: Wait for the database server
+        run: |
+          node -e "
+          const mysql = require('mysql2/promise');
+          (async () => {
+            for (let i = 0; i < 90; i++) {
+              try { const c = await mysql.createConnection({ host: '127.0.0.1', port: 13306, user: 'root', password: 'vbit-root-pass' }); await c.query('SELECT 1'); await c.end(); console.log('ready'); return; }
+              catch { await new Promise(r => setTimeout(r, 2000)); }
+            }
+            console.error('database did not start'); process.exit(1);
+          })();"
+
+      - name: Run integration suite
+        run: |
+          export ${VB_IT_ENGINE_PREFIX}_HOST=127.0.0.1
+          export ${VB_IT_ENGINE_PREFIX}_PORT=13306
+          export ${VB_IT_ENGINE_PREFIX}_ALIAS_PORT=13307
+          export ${VB_IT_ENGINE_PREFIX}_USER=root
+          export ${VB_IT_ENGINE_PREFIX}_PASSWORD=vbit-root-pass
+          npm run test:integration
+
+      - name: Database server log on failure
+        if: failure()
+        run: docker logs vbit-db 2>&1 | tail -100
+
+  e2e:
+    name: Browser smoke test
+    runs-on: ubuntu-latest
+    needs: verify
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Start MySQL 8 for the schedule form
+        run: docker run -d --name vbe2e-db -p 13306:3306 -e MYSQL_ROOT_PASSWORD=vbe2e-root-pass mysql:8.0
+
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Wait for the database server
+        run: |
+          node -e "
+          const mysql = require('mysql2/promise');
+          (async () => {
+            for (let i = 0; i < 90; i++) {
+              try { const c = await mysql.createConnection({ host: '127.0.0.1', port: 13306, user: 'root', password: 'vbe2e-root-pass' }); await c.query('CREATE DATABASE IF NOT EXISTS smoke_app'); await c.end(); console.log('ready'); return; }
+              catch { await new Promise(r => setTimeout(r, 2000)); }
+            }
+            console.error('database did not start'); process.exit(1);
+          })();"
+
+      - name: Run browser smoke test
+        env:
+          VB_E2E_DB_ENGINE: mysql
+          VB_E2E_DB_HOST: 127.0.0.1
+          VB_E2E_DB_PORT: 13306
+          VB_E2E_DB_USER: root
+          VB_E2E_DB_PASSWORD: vbe2e-root-pass
+        run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

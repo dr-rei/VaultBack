@@ -14,8 +14,8 @@ describe('grouped settings workspace', () => {
     expect(settingsSectionFromUrl('', 'viewer')).toBe('general');
   });
 
-  it('places all existing and dynamic settings panels into one of seven focused groups', () => {
-    expect(settingsSections.map(section => section.id)).toEqual(['general', 'notifications', 'execution', 'cache', 'maintenance', 'access', 'audit']);
+  it('places all existing and dynamic settings panels into one of eight focused groups', () => {
+    expect(settingsSections.map(section => section.id)).toEqual(['general', 'security', 'notifications', 'execution', 'cache', 'maintenance', 'access', 'audit']);
     expect(new Set(Object.values(settingsPanelGroups))).toEqual(new Set(settingsSections.map(section => section.id)));
     expect(settingsPanelGroups['notification-panel']).toBe('notifications');
     expect(settingsPanelGroups['source-groups-panel']).toBe('execution');

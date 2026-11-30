@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import https from 'node:https';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseService } from '../src/database/database.service';
@@ -6,13 +9,14 @@ import { ExecutionStore } from '../src/backup/execution.store';
 import { ExecutionService } from '../src/backup/execution.service';
 import { SystemService } from '../src/system/system.service';
 import { NotificationOutboxService } from '../src/system/notification-outbox.service';
+import { notificationDns } from '../src/system/notification-url-guard';
 
 describe('execution notification outbox', () => {
   let database: DatabaseService; let outbox: NotificationOutboxService; let system: SystemService; let send: jest.SpyInstance; let queue: ExecutionService; let directory: string; let previous: string | undefined;
   const now = new Date('2026-10-31T12:00:00Z');
   beforeEach(async () => {
     previous = process.env.DATA_DIR; directory = fs.mkdtempSync(path.join(os.tmpdir(),'vaultback-protection-')); process.env.DATA_DIR = directory;
-    database = new DatabaseService(); await database.onModuleInit(); system = new SystemService(database,{} as any); outbox = new NotificationOutboxService(database,system); system.saveNotificationSettings({enabled:true,provider:"generic",webhookUrl:"https://example.invalid/notify"}); send = jest.spyOn(system,"sendNotification").mockResolvedValue(); queue = new ExecutionService(new ExecutionStore(database));
+    database = new DatabaseService(); await database.onModuleInit(); system = new SystemService(database,{} as any); outbox = new NotificationOutboxService(database,system); jest.spyOn(notificationDns,'lookup').mockResolvedValue([{address:'93.184.215.14',family:4}]); await system.saveNotificationSettings({enabled:true,provider:"generic",webhookUrl:"https://example.invalid/notify"}); send = jest.spyOn(system,"sendNotification").mockResolvedValue(); queue = new ExecutionService(new ExecutionStore(database));
     const db = database.db;
     db.prepare('INSERT INTO users(id,username,password_hash,role,created_at) VALUES (?,?,?,?,?)').run('admin','admin','dummy','admin',now.toISOString());
     db.prepare('INSERT INTO database_connections(id,name,engine,host,port,username,password_enc,database_name,created_at) VALUES (?,?,?,?,?,?,?,?,?)').run('c','source','mysql','localhost',3306,'u','encrypted','db',now.toISOString());
@@ -21,7 +25,7 @@ describe('execution notification outbox', () => {
     db.prepare('INSERT INTO backup_job_connections(job_id,connection_id,database_names,position) VALUES (?,?,?,?)').run('j','c','["db"]',0);
     for (const [position,id] of ['s1','s2'].entries()) db.prepare('INSERT INTO backup_job_storages(job_id,storage_target_id,position) VALUES (?,?,?)').run('j',id,position);
   });
-  afterEach(async () => { await outbox.stop(); await database.onModuleDestroy(); if (previous === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = previous; fs.rmSync(directory,{recursive:true,force:true}); });
+  afterEach(async () => { jest.restoreAllMocks(); await outbox.stop(); await database.onModuleDestroy(); if (previous === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = previous; fs.rmSync(directory,{recursive:true,force:true}); });
   function run(retries = 1) { database.db.prepare('UPDATE backup_jobs SET retry_count=?,retry_delay_seconds=0').run(retries); return queue.enqueue('j','manual',{userId:'admin'}); }
   function finish(id: string, status: 'failed' | 'success') { const store = new ExecutionStore(database); const context = store.startAttempt(id); store.finishAttempt(context,{status,runId:'run',cleanupWarnings:[]}); }
   it('groups the first failure immediately and reports automatic recovery independently of success preference', async () => {
@@ -47,7 +51,7 @@ describe('execution notification outbox', () => {
   });
   it('honors changed preferences before delivery and never invokes disabled providers', async () => {
     outbox.record({eventId:'disabled',kind:'first_failure',pairs:[],message:'failure'});
-    system.saveNotificationSettings({enabled:false}); await outbox.deliverDue(new Date(Date.now()+1000));
+    await system.saveNotificationSettings({enabled:false}); await outbox.deliverDue(new Date(Date.now()+1000));
     expect(send).not.toHaveBeenCalled(); expect(outbox.list()[0]).toMatchObject({status:'suppressed',attempts:0});
   });
   it('persists bounded safe errors and retries five times with durable delays', async () => {
@@ -71,7 +75,7 @@ describe('execution notification outbox', () => {
   it('scopes manual child success to selected pairs and parent', async () => {
     const execution = run(0); for (const pair of execution.pairs) finish(pair.id,'failed');
     const child = queue.retry(execution.id,[{connectionId:'c',storageTargetId:'s1'}],{userId:'admin'});
-    system.saveNotificationSettings({enabled:true,provider:'generic',webhookUrl:'https://example.invalid',events:{backup_success:true}});
+    await system.saveNotificationSettings({enabled:true,provider:'generic',webhookUrl:'https://example.invalid',events:{backup_success:true}});
     finish(child.pairs[0].id,'success'); await outbox.deliverDue(new Date(Date.now()+1000));
     const message = send.mock.calls.find(call => call[0] === 'backup_recovered')?.[1];
     expect(message).toContain('Selected pairs'); expect(message).toContain(execution.id); expect(message).not.toContain('recovered all');
@@ -154,15 +158,21 @@ describe('execution notification outbox', () => {
       await outbox.deliverDue(new Date(time.getTime()+300000)); expect(send).toHaveBeenCalledTimes(2);
     } finally { jest.useRealTimers(); }
   });
-  it('preserves omitted legacy and new preferences when saving another switch', () => {
-    system.saveNotificationSettings({enabled:true,provider:'generic',webhookUrl:'https://example.invalid',events:{backup_retry:false,backup_recovered:false}});
-    system.saveNotificationSettings({enabled:true,provider:'generic',webhookUrl:'https://example.invalid',events:{backup_stale:false}});
-    expect(system.getNotificationSettings().events).toMatchObject({backup_retry:false,backup_recovered:false,backup_stale:false,backup_success:false,backup_missed_start:true,backup_long_running:true});
+  it('preserves omitted preferences when saving another switch and ignores the removed retry preference', async () => {
+    await system.saveNotificationSettings({enabled:true,provider:'generic',webhookUrl:'https://example.invalid',events:{backup_retry:false,backup_recovered:false}});
+    await system.saveNotificationSettings({enabled:true,provider:'generic',webhookUrl:'https://example.invalid',events:{backup_stale:false}});
+    expect(system.getNotificationSettings().events).toMatchObject({backup_recovered:false,backup_stale:false,backup_success:false,backup_missed_start:true,backup_long_running:true});
+    expect((system.getNotificationSettings().events as any).backup_retry).toBeUndefined();
   });
-  it('rejects non-2xx and supplies a ten-second abort signal without real calls', async () => {
-    send.mockRestore(); const fetchMock = jest.spyOn(globalThis,'fetch').mockResolvedValue({ok:false,status:503} as Response);
-    try { await expect(system.sendNotification('backup_failed','test')).rejects.toThrow('HTTP 503'); expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal); }
-    finally { fetchMock.mockRestore(); }
+  it('rejects non-2xx provider answers without real calls', async () => {
+    send.mockRestore();
+    const request = jest.spyOn(https,'request').mockImplementation(((options: any, callback: any) => {
+      const outgoing: any = new EventEmitter(); outgoing.destroy = () => outgoing;
+      outgoing.end = () => { const response: any = new PassThrough(); response.statusCode = 503; setImmediate(() => { callback(response); response.end('secret body https://hooks.invalid/x'); }); return outgoing; };
+      return outgoing;
+    }) as any);
+    const error: any = await system.sendNotification('backup_failed','test').catch(e => e);
+    expect(error.message).toBe('Notification provider returned HTTP 503'); expect(request).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -95,16 +95,17 @@ describe('execution cancellation', () => {
     expect(service.get(execution.id).status).toBe(succeeded ? 'partial_failure' : 'interrupted');
   });
   it('expires acknowledged retention deletions even when the following deletion is cancelled', async () => {
+    database.db.prepare('UPDATE backup_jobs SET retention_count=1 WHERE id=?').run('j');
     const execution = service.enqueue('j','manual',actor); const context = store.startAttempt(execution.pairs[0].id);
     const controller = new AbortController(); const folder = 'schedule-j-c1';
     const storageRoot = path.join(directory,'backups'); const destination = path.join(storageRoot,folder); fs.mkdirSync(destination,{recursive:true});
     for (const name of ['backup-z.sql','backup-b.sql','backup-a.sql']) fs.writeFileSync(path.join(destination,name),'old');
-    for (const [id,filename] of [['old-confirmed','backup-b.sql'],['old-uncertain','backup-a.sql']]) {
-      database.db.prepare('INSERT INTO backup_runs(id,job_id,status,started_at,filename,storage_target_id,storage_folder,verification_status) VALUES (?,?,?,?,?,?,?,?)').run(id,'j','success',database.now(),filename,'s1',folder,'verified');
+    for (const [id,filename,sequence] of [['old-confirmed','backup-b.sql',2],['old-uncertain','backup-a.sql',1]] as const) {
+      database.db.prepare('INSERT INTO backup_runs(id,job_id,status,started_at,filename,storage_target_id,storage_folder,verification_status,artifact_sequence) VALUES (?,?,?,?,?,?,?,?,?)').run(id,'j','success',database.now(),filename,'s1',folder,'verified',sequence);
     }
     const target: any = {id:'s1',type:'local',config:{path:storageRoot}};
     const storageService = new StorageService(database,{} as any);
-    const storage = {get:() => target, upload:async () => ({location:'confirmed'}), rotate:async (_target: any,prefix: string,_count: number,storageFolder: string,signal: AbortSignal,onRemoved: (filename:string) => void) => storageService.rotate(target,prefix,1,storageFolder,signal,filename => { onRemoved(filename); controller.abort(new Error('Stop retention')); })};
+    const storage = {get:() => target, upload:async () => ({location:'confirmed'}), retentionBlockedReason:() => null, removeArtifact:async (...args: any[]) => { const result = await (storageService.removeArtifact as any)(...args); controller.abort(new Error('Stop retention')); return result; }};
     const adapter = new BackupService(database,storage as any,{} as any,{publish:jest.fn(),publishThrottled:jest.fn()} as any);
     jest.spyOn(adapter as any,'listAvailableTables').mockResolvedValue({tables:['table'],views:[]});
     jest.spyOn(adapter as any,'dump').mockImplementation(async (...args: any[]) => { fs.writeFileSync(args[1],'-- MySQL dump\nCREATE TABLE table (id INT);'); });
@@ -114,35 +115,35 @@ describe('execution cancellation', () => {
     expect(database.db.prepare('SELECT status FROM backup_runs WHERE id=?').get('old-uncertain')).toEqual({status:'success'});
     expect(fs.existsSync(path.join(destination,'backup-b.sql'))).toBe(false);
     expect(fs.existsSync(path.join(destination,'backup-a.sql'))).toBe(true);
+    expect(fs.existsSync(path.join(destination,'backup-z.sql'))).toBe(true);
   });
 
-  it('closes an in-flight FTP retention operation on abort and reports only acknowledged deletions', async () => {
+  it('closes an in-flight FTP retention deletion on abort and does not acknowledge it', async () => {
     const controller = new AbortController(); let rejectRemove!: (error: Error) => void;
     const access = jest.spyOn(Client.prototype,'access').mockResolvedValue({} as any);
-    const list = jest.spyOn(Client.prototype,'list').mockResolvedValue(['backup-z','backup-b','backup-a'].map(name => ({name,type:1})) as any);
-    const remove = jest.spyOn(Client.prototype,'remove').mockImplementationOnce(async () => ({} as any)).mockImplementationOnce(() => new Promise((_resolve,reject) => { rejectRemove = reject; }));
+    const remove = jest.spyOn(Client.prototype,'remove').mockImplementationOnce(() => new Promise((_resolve,reject) => { rejectRemove = reject; }));
     const close = jest.spyOn(Client.prototype,'close').mockImplementation(() => rejectRemove?.(new Error('FTP operation aborted')));
     try {
-      const acknowledged: string[] = []; const storage = new StorageService(database,{} as any);
-      const work = storage.rotate({id:'ftp',type:'ftp',config:{host:'example.invalid',port:21,username:'u',password:'p'}} as any,'backup',1,'',controller.signal,name => acknowledged.push(name));
+      const storage = new StorageService(database,{} as any);
+      const work = storage.removeArtifact({id:'ftp',type:'ftp',config:{host:'example.invalid',port:21,username:'u',password:'p'}} as any,'backup-b','',undefined,controller.signal);
       for (let i=0;i<8 && !rejectRemove;i++) await Promise.resolve();
-      expect(remove).toHaveBeenCalledTimes(2); controller.abort();
+      expect(remove).toHaveBeenCalledTimes(1); controller.abort();
       await expect(work).rejects.toThrow('aborted');
-      expect(acknowledged).toEqual(['backup-b']); expect(close).toHaveBeenCalled();
-    } finally { access.mockRestore(); list.mockRestore(); remove.mockRestore(); close.mockRestore(); }
+      expect(close).toHaveBeenCalled();
+    } finally { access.mockRestore(); remove.mockRestore(); close.mockRestore(); }
   });
-  it('passes cancellation into S3 retention listing and deletion and does not acknowledge an uncertain delete', async () => {
-    const controller = new AbortController(); const acknowledged: string[] = [];
+  it('passes cancellation into S3 retention deletion and does not acknowledge an uncertain delete', async () => {
+    const controller = new AbortController();
     const send = jest.spyOn(S3Client.prototype,'send').mockImplementation((async (command: any,options: any) => {
       expect(options.abortSignal).toBe(controller.signal);
-      if (command.constructor.name === 'ListObjectsV2Command') return {Contents:[{Key:'backup-z'},{Key:'backup-b'},{Key:'backup-a'}]};
       if (command.input.Delete.Objects[0].Key === 'backup-b') return {};
       controller.abort(); throw new Error('S3 deletion aborted before acknowledgement');
     }) as any);
     try {
-      const storage = new StorageService(database,{} as any);
-      await expect(storage.rotate({id:'s3',type:'s3',config:{bucket:'test-bucket',accessKeyId:'fake',secretAccessKey:'fake'}} as any,'backup',1,'',controller.signal,name => acknowledged.push(name))).rejects.toThrow('before acknowledgement');
-      expect(acknowledged).toEqual(['backup-b']); expect(send).toHaveBeenCalledTimes(3);
+      const storage = new StorageService(database,{} as any); const target: any = {id:'s3',type:'s3',config:{bucket:'test-bucket',accessKeyId:'fake',secretAccessKey:'fake'}};
+      await expect(storage.removeArtifact(target,'backup-b','',undefined,controller.signal)).resolves.toBe('removed');
+      await expect(storage.removeArtifact(target,'backup-a','',undefined,controller.signal)).rejects.toThrow('before acknowledgement');
+      expect(send).toHaveBeenCalledTimes(2);
     } finally { send.mockRestore(); }
   });
 

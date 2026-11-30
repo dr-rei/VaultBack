@@ -5,6 +5,8 @@ import { BackupService } from '../backup/backup.service';
 import { StorageService } from '../storage/storage.service';
 import { RealtimeService } from '../system/realtime.service';
 import { nextCron, safeFilePart } from '../backup/backup.utils';
+import { alertErrorCode } from '../system/alert-redaction';
+import { recordNotification } from '../system/notification-record';
 import { PitrConfigurationDto, PitrRehearsalDto } from '../common/request-dtos';
 
 @Injectable()
@@ -41,6 +43,7 @@ export class RecoveryService {
         this.store.db.prepare('UPDATE artifact_rehearsals SET status=?,finished_at=?,evidence_json=? WHERE id=?').run(result.cleanupWarnings.length ? 'warning' : 'passed',this.store.now(),JSON.stringify({...evidence,...result,stage:'completed'}),runId);
       } catch (error: any) {
         this.store.db.prepare("UPDATE artifact_rehearsals SET status='failed',finished_at=?,error_message=? WHERE id=?").run(this.store.now(),String(error?.message || error).slice(0,1800),runId);
+        this.notifyRehearsalFailed(`rehearsal:artifact:${runId}:failed`, `VaultBack artifact rehearsal failed: backup run ${run.id} (${String(run.filename).slice(0,160)}) on recovery connection ${this.connectionName(input.recoveryConnectionId)}, rehearsal ${runId} (code ${alertErrorCode(error)}). Open Recovery in VaultBack for details.`);
       }
     });
     this.artifactWorkers.add(work);
@@ -78,7 +81,7 @@ export class RecoveryService {
     this.store.assertEncryptionHealthy();
     const destinationConnectionId = String(input.recoveryConnectionId || input.destinationConnectionId || '').trim();
     if (!input.name || !input.jobId || !destinationConnectionId) throw new BadRequestException('Name, schedule, and recovery destination are required');
-    if (!this.store.db.prepare('SELECT id FROM backup_jobs WHERE id=?').get(input.jobId)) throw new BadRequestException('Backup schedule not found');
+    if (!this.store.db.prepare('SELECT id FROM backup_jobs WHERE id=? AND archived_at IS NULL').get(input.jobId)) throw new BadRequestException('Backup schedule not found or archived');
     const destination = this.store.db.prepare('SELECT id,connection_purpose as purpose FROM database_connections WHERE id=?').get(destinationConnectionId) as any;
     if (!destination) throw new BadRequestException('Recovery destination database connection not found');
     if (destination.purpose !== 'recovery') throw new BadRequestException('Select a dedicated recovery database connection');
@@ -164,6 +167,7 @@ export class RecoveryService {
       const message = String(error?.message || error).slice(0, 1000);
       this.store.db.prepare('UPDATE recovery_tests SET status=?,finished_at=?,error_message=? WHERE id=?').run('failed', this.store.now(), message, testId);
       this.store.db.prepare('UPDATE recovery_plans SET last_test_at=?,next_test_at=?,last_status=?,last_message=? WHERE id=?').run(this.store.now(), nextCron(plan.cron_expression, new Date(), plan.timezone).toISOString(), 'failed', message, planId);
+      this.notifyRehearsalFailed(`rehearsal:test:${testId}:failed`, `VaultBack recovery test failed: plan ${String(plan.name || planId).slice(0,120)}, backup run ${run.id}, recovery connection ${this.connectionName(String(plan.destination_connection_id))}, test ${testId}. Open Recovery in VaultBack for details.`);
       this.publish();
       throw new BadRequestException(`Recovery test failed: ${message}`);
     }
@@ -178,7 +182,7 @@ export class RecoveryService {
 
   policy() {
     const now = Date.now();
-    const jobs = this.store.db.prepare('SELECT * FROM backup_jobs ORDER BY name').all() as any[];
+    const jobs = this.store.db.prepare('SELECT * FROM backup_jobs WHERE archived_at IS NULL ORDER BY name').all() as any[];
     const items = jobs.flatMap(job => {
       const runs = this.store.db.prepare(`SELECT r.*,r.database_connection_id as run_connection_id,r.storage_target_id as run_storage_id,c.name as connection_name,s.name as storage_name,s.type as storage_type FROM backup_runs r JOIN backup_jobs j ON j.id=r.job_id LEFT JOIN database_connections c ON c.id=r.database_connection_id LEFT JOIN storage_targets s ON s.id=r.storage_target_id WHERE r.job_id=? AND r.status='success' ORDER BY COALESCE(r.finished_at,r.started_at) DESC`).all(job.id) as any[];
       const latestByPair = new Map<string, any>();
@@ -195,8 +199,9 @@ export class RecoveryService {
         else if (age !== null && age > 48 * 3600) findings.push({ severity: 'high', code: 'stale', title: 'Latest backup is stale', detail: `The latest successful artifact is ${Math.round(age / 3600)} hours old.` });
         if (latest) {
           const tested = this.store.db.prepare("SELECT t.status,t.evidence_json,t.error_message FROM recovery_tests t JOIN recovery_plans p ON p.id=t.plan_id WHERE p.job_id=? AND t.source_run_id=? ORDER BY t.started_at DESC LIMIT 1").get(job.id, latest.id) as any;
-          if (!tested || !['passed', 'warning'].includes(String(tested.status))) findings.push({ severity: 'high', code: 'untested', title: 'Latest recovery point has not been proven', detail: 'Create a Recovery Assurance plan and run a restore test against this recorded backup run.' });
-          else if (tested.status === 'warning') findings.push({ severity: 'medium', code: 'cleanup_warning', title: 'Restore-test cleanup needs review', detail: String(tested.error_message || 'Review the recorded recovery-test evidence for cleanup warnings.') });
+          // Only a passed rehearsal proves the recovery point. A warning (for example a scratch database that was not dropped) does not.
+          if (!tested || tested.status !== 'passed') findings.push({ severity: 'high', code: 'untested', title: 'Latest recovery point has not been proven', detail: tested?.status === 'warning' ? 'The latest restore test ended with a warning, so it does not count as proven. Resolve the warning and run the restore test again.' : 'Create a Recovery Assurance plan and run a restore test against this recorded backup run.' });
+          if (tested?.status === 'warning') findings.push({ severity: 'medium', code: 'cleanup_warning', title: 'Restore-test cleanup needs review', detail: String(tested.error_message || 'Review the recorded recovery-test evidence for cleanup warnings.') });
         } else findings.push({ severity: 'high', code: 'untested', title: 'Restore has not been proven', detail: 'Create a Recovery Assurance plan and run an isolated restore test.' });
         const targetId = latest?.run_storage_id || null;
         const immutability = targetId ? this.storage.immutabilityStatus(String(targetId)) : { providerEnforced: false, configured: false, message: 'No storage target was recorded for this run.' };
@@ -224,7 +229,7 @@ export class RecoveryService {
   }
 
   async pitrStatus() {
-    const rows = this.store.db.prepare("SELECT id,name,engine,host FROM database_connections WHERE COALESCE(connection_purpose,'backup') <> 'recovery' ORDER BY name").all() as any[];
+    const rows = this.store.db.prepare("SELECT id,name,engine,host FROM database_connections WHERE COALESCE(connection_purpose,'backup') <> 'recovery' AND archived_at IS NULL ORDER BY name").all() as any[];
     const items = [];
     for (const row of rows) {
       try {
@@ -267,6 +272,7 @@ export class RecoveryService {
     const linked = links.length ? links.some(link => link.connection_id === connection.id) : job.database_connection_id === connection.id;
     if (!linked) throw new BadRequestException('The selected schedule does not include this source connection');
     this.storage.get(input.storageTargetId);
+    if ((this.store.db.prepare('SELECT archived_at FROM storage_targets WHERE id=?').get(input.storageTargetId) as any)?.archived_at) throw new BadRequestException('Archived storage targets cannot receive PITR captures');
     const interval = Math.max(1, Math.min(1440, Number(input.captureIntervalMinutes || 15)));
     const enabled = input.enabled === false ? 0 : 1;
     this.store.db.prepare(`INSERT INTO pitr_sources (connection_id,storage_target_id,enabled,capture_interval_minutes,base_job_id,next_capture_at,gap_status,message) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(connection_id) DO UPDATE SET storage_target_id=excluded.storage_target_id,enabled=excluded.enabled,capture_interval_minutes=excluded.capture_interval_minutes,base_job_id=excluded.base_job_id,next_capture_at=excluded.next_capture_at,gap_status=CASE WHEN excluded.enabled=0 THEN 'disabled' ELSE 'unknown' END,message=CASE WHEN excluded.enabled=0 THEN 'Scheduled capture is disabled' ELSE 'Waiting for a new baseline backup with coordinates' END`).run(connection.id, input.storageTargetId, enabled, interval, job.id, enabled ? this.store.now() : null, enabled ? 'unknown' : 'disabled', enabled ? 'Waiting for a new baseline backup with coordinates' : 'Scheduled capture is disabled');
@@ -306,6 +312,12 @@ export class RecoveryService {
   }
 
   snapshot() { return { plans: this.listPlans(), tests: this.listTests(), policy: this.policy() }; }
+  /** Rehearsal failures go through the Notification outbox; the error text stays in VaultBack. */
+  private notifyRehearsalFailed(eventId: string, message: string) {
+    try { recordNotification(this.store, { eventId, kind: 'rehearsal_failed', preference: 'rehearsal_failed', message }); }
+    catch { /* the failure itself is already recorded on the rehearsal row */ }
+  }
+  private connectionName(id: string) { return String((this.store.db.prepare('SELECT name FROM database_connections WHERE id=?').get(id) as any)?.name || id).slice(0, 120); }
   private publish() { this.realtime.publishThrottled('recovery_tests', this.snapshot(), 250); }
   private json(value: unknown) { try { return JSON.parse(String(value || '{}')); } catch { return {}; } }
   private planView(row: any) {
